@@ -93,6 +93,9 @@ def test_save_groups_to_database():
     assert succeeded == 1
     assert failed == 0
     assert session.commit.called
+    upsert_stmt, upsert_params = session.execute.call_args_list[1].args
+    assert 'ON CONFLICT (id)' in str(upsert_stmt)
+    assert upsert_params['id'] == 'oda-1'
 
 
 def test_run_skips_when_recent():
@@ -238,3 +241,37 @@ def test_save_groups_to_database_falls_back_on_name_institution_conflict():
     assert succeeded == 1
     assert failed == 0
     assert session.commit.called
+    upsert_stmt, upsert_params = session.execute.call_args_list[1].args
+    assert 'ON CONFLICT (id)' in str(upsert_stmt)
+    assert upsert_params['id'] == 'oda-1'
+
+
+def test_save_groups_to_database_uses_none_id_when_oda_id_empty():
+    session = MagicMock()
+    res_mock = MagicMock()
+    res_mock.mappings.return_value.all.return_value = []
+
+    upsert_mock = MagicMock()
+    upsert_mock.mappings.return_value.first.return_value = {
+        'id': 'generated-uuid'
+    }
+    session.execute.side_effect = [res_mock, upsert_mock]
+
+    records = [
+        {
+            'oda_id': '',
+            'dgp_id': 'dgp-1',
+            'name': 'Grupo Sem ODA ID',
+            'area': 'Computação',
+            'year': 2021,
+            'institution_acronym': 'UESC',
+            'institution_name': 'Universidade Estadual',
+            'leaders': [],
+        }
+    ]
+
+    succeeded, failed = _save_groups_to_database(session, records)
+    assert succeeded == 1
+    assert failed == 0
+    _, upsert_params = session.execute.call_args_list[1].args
+    assert upsert_params['id'] is None
