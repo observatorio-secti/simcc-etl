@@ -6,7 +6,9 @@ import polars as pl
 import pytest
 
 from simcc_etl.core.settings import Settings
-from simcc_etl.routines.remove_researchers import run as run_remove_researchers
+from simcc_etl.jobs.lattes.remove_researchers import (
+    run as run_remove_researchers,
+)
 
 
 def _parquet_bytes(lattes_ids: list[str]) -> bytes:

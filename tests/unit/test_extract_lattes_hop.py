@@ -15,8 +15,9 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
+from simcc_etl.clients.hop_server import _decode_log  # noqa: PLC2701
 from simcc_etl.core.settings import Settings
-from simcc_etl.routines import extract_lattes_hop as hop
+from simcc_etl.jobs.lattes import extract_hop as hop
 
 
 def _encode_log(text: str) -> str:
@@ -341,10 +342,10 @@ def test_seed_runs_without_xml_dir(tmp_path, monkeypatch, hop_server):
 
 
 def test_decode_log_handles_plain_and_empty_values():
-    assert hop._decode_log(None) == ''
-    assert hop._decode_log('<![CDATA[]]>') == ''
+    assert _decode_log(None) == ''
+    assert _decode_log('<![CDATA[]]>') == ''
     payload = base64.b64encode(gzip.compress(b'linha')).decode()
-    assert hop._decode_log(f'<![CDATA[{payload}]]>') == 'linha'
+    assert _decode_log(f'<![CDATA[{payload}]]>') == 'linha'
 
 
 def test_settings_hop_server_defaults(monkeypatch):

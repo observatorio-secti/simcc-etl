@@ -51,10 +51,11 @@ class Settings(BaseSettings):
     CHECK_LATTES_LAST_UPDATE: bool = True
     OPENALEX_API_KEY: str | None = None
     OPENALEX_BATCH_COMMIT_SIZE: int = 50
+    OPENAI_API_KEY: str | None = None
+    OPENAI_MODEL: str = 'gpt-4o-mini'
 
     # Open DGP API (ODA) - Grupos de Pesquisa
     ODA_API_URL: str = 'https://observatoriocti.secti.ba.gov.br/oda/v1'
-    ODA_SYNC_INTERVAL_DAYS: int = 7
 
     # Laboratórios (UESC / VIP)
     LABS_API_URL: str = 'https://vip.uesc.br/list_labs_json'
@@ -76,6 +77,11 @@ class Settings(BaseSettings):
     def metadata_dir(self) -> Path:
         """Pasta para cache/snapshots de metadados exportados pelo admin."""
         return self.STORAGE_DIR / 'metadata'
+
+    @property
+    def raw_dir(self) -> Path:
+        """Pasta para dados brutos coletados por scrapers."""
+        return self.STORAGE_DIR / 'raw'
 
     @property
     def seed_dir(self) -> Path:

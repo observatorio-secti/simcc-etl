@@ -3,7 +3,7 @@ from uuid import uuid4
 from fastapi import status
 from fastapi.testclient import TestClient
 
-from simcc_etl.app import app
+from simcc_etl.api.app import app
 
 client = TestClient(app)
 

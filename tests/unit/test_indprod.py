@@ -1,6 +1,6 @@
 from unittest.mock import MagicMock
 
-from simcc_etl.routines.calculate_production_index import (
+from simcc_etl.jobs.metrics.production_index import (
     BAREMA,
     fetch_patents,
     run_all,

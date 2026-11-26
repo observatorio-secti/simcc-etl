@@ -9,10 +9,10 @@ import httpx
 import polars as pl
 import pytest
 
+from simcc_etl.clients.cnpq_soap import fetch_lattes_last_update
 from simcc_etl.core.settings import Settings
-from simcc_etl.routines.soap_lattes import (
+from simcc_etl.jobs.lattes.collect_xml import (
     _get_target_lattes_ids,  # noqa: PLC2701
-    fetch_lattes_last_update,
     get_local_xml_last_update,
     process_lattes_content,
 )
@@ -146,7 +146,7 @@ def test_get_target_lattes_ids_empty_raises_runtime_error():
     )
 
     with patch('httpx.Client.get', return_value=mock_resp):
-        with pytest.raises(RuntimeError, match='Abortando execução'):
+        with pytest.raises(RuntimeError, match='está vazia'):
             _get_target_lattes_ids(None, None, settings=settings)
 
 
@@ -167,7 +167,7 @@ def test_get_target_lattes_ids_http_failure_raises_runtime_error():
 
 
 def test_soap_lattes_ttl_cache_valid(tmp_path):
-    from simcc_etl.routines.soap_lattes import run as run_soap
+    from simcc_etl.jobs.lattes.collect_xml import run as run_soap
 
     curr_dir = tmp_path / 'xml' / 'current'
     run_dir = tmp_path / 'xml' / 'run_current'
@@ -186,11 +186,11 @@ def test_soap_lattes_ttl_cache_valid(tmp_path):
 
     with (
         patch(
-            'simcc_etl.routines.soap_lattes._get_target_lattes_ids',
+            'simcc_etl.jobs.lattes.collect_xml._get_target_lattes_ids',
             return_value={'1966167015825708': 7},
         ),
         patch(
-            'simcc_etl.routines.soap_lattes.download_lattes_zip'
+            'simcc_etl.jobs.lattes.collect_xml.download_lattes_zip'
         ) as mock_download,
     ):
         stats = run_soap(
@@ -208,7 +208,7 @@ def test_soap_lattes_ttl_cache_expired_triggers_download(tmp_path):
     import os
     import time
 
-    from simcc_etl.routines.soap_lattes import run as run_soap
+    from simcc_etl.jobs.lattes.collect_xml import run as run_soap
 
     curr_dir = tmp_path / 'xml' / 'current'
     curr_dir.mkdir(parents=True)
@@ -229,15 +229,15 @@ def test_soap_lattes_ttl_cache_expired_triggers_download(tmp_path):
 
     with (
         patch(
-            'simcc_etl.routines.soap_lattes._get_target_lattes_ids',
+            'simcc_etl.jobs.lattes.collect_xml._get_target_lattes_ids',
             return_value={'1966167015825708': 1},
         ),
         patch(
-            'simcc_etl.routines.soap_lattes.download_lattes_zip',
+            'simcc_etl.jobs.lattes.collect_xml.download_lattes_zip',
             return_value=b'fake_zip',
         ) as mock_download,
         patch(
-            'simcc_etl.routines.soap_lattes.process_lattes_content',
+            'simcc_etl.jobs.lattes.collect_xml.process_lattes_content',
             return_value=True,
         ) as mock_process,
     ):
@@ -253,7 +253,7 @@ def test_soap_lattes_ttl_cache_expired_triggers_download(tmp_path):
 
 
 def test_soap_lattes_parallel_download_multiple(tmp_path):
-    from simcc_etl.routines.soap_lattes import run as run_soap
+    from simcc_etl.jobs.lattes.collect_xml import run as run_soap
 
     settings = Settings(
         STORAGE_DIR=tmp_path,
@@ -270,16 +270,16 @@ def test_soap_lattes_parallel_download_multiple(tmp_path):
 
     with (
         patch(
-            'simcc_etl.routines.soap_lattes._get_target_lattes_ids',
+            'simcc_etl.jobs.lattes.collect_xml._get_target_lattes_ids',
             return_value=targets,
         ),
         patch(
-            'simcc_etl.routines.soap_lattes.download_lattes_zip',
+            'simcc_etl.jobs.lattes.collect_xml.download_lattes_zip',
             side_effect=lambda lid, s, client=None: b'fake_zip_'
             + lid.encode(),
         ) as mock_download,
         patch(
-            'simcc_etl.routines.soap_lattes.process_lattes_content',
+            'simcc_etl.jobs.lattes.collect_xml.process_lattes_content',
             return_value=True,
         ) as mock_process,
     ):
@@ -370,7 +370,7 @@ def test_fetch_lattes_last_update_soap_wsdl():
     )
 
     with patch(
-        'simcc_etl.routines.soap_lattes.Client',
+        'simcc_etl.clients.cnpq_soap.Client',
         return_value=mock_soap_client,
     ):
         result = fetch_lattes_last_update('1966167015825708', settings)
@@ -382,7 +382,7 @@ def test_fetch_lattes_last_update_soap_wsdl():
 
 
 def test_soap_lattes_ttl_valid_skips_remote_date_check(tmp_path):
-    from simcc_etl.routines.soap_lattes import run as run_soap
+    from simcc_etl.jobs.lattes.collect_xml import run as run_soap
 
     curr_dir = tmp_path / 'xml' / 'current'
     curr_dir.mkdir(parents=True)
@@ -396,14 +396,14 @@ def test_soap_lattes_ttl_valid_skips_remote_date_check(tmp_path):
 
     with (
         patch(
-            'simcc_etl.routines.soap_lattes._get_target_lattes_ids',
+            'simcc_etl.jobs.lattes.collect_xml._get_target_lattes_ids',
             return_value={'1966167015825708': 30},
         ),
         patch(
-            'simcc_etl.routines.soap_lattes.fetch_lattes_last_update'
+            'simcc_etl.jobs.lattes.collect_xml.fetch_lattes_last_update'
         ) as mock_last_update,
         patch(
-            'simcc_etl.routines.soap_lattes.download_lattes_zip'
+            'simcc_etl.jobs.lattes.collect_xml.download_lattes_zip'
         ) as mock_download,
     ):
         stats = run_soap(None, settings=settings)
@@ -416,7 +416,7 @@ def test_soap_lattes_ttl_valid_skips_remote_date_check(tmp_path):
 
 
 def test_soap_lattes_unchanged_remote_skips_zip_and_refreshes_mtime(tmp_path):
-    from simcc_etl.routines.soap_lattes import run as run_soap
+    from simcc_etl.jobs.lattes.collect_xml import run as run_soap
 
     curr_dir = tmp_path / 'xml' / 'current'
     run_dir = tmp_path / 'xml' / 'run_current'
@@ -438,15 +438,15 @@ def test_soap_lattes_unchanged_remote_skips_zip_and_refreshes_mtime(tmp_path):
 
     with (
         patch(
-            'simcc_etl.routines.soap_lattes._get_target_lattes_ids',
+            'simcc_etl.jobs.lattes.collect_xml._get_target_lattes_ids',
             return_value={'1966167015825708': 30},
         ),
         patch(
-            'simcc_etl.routines.soap_lattes.fetch_lattes_last_update',
+            'simcc_etl.jobs.lattes.collect_xml.fetch_lattes_last_update',
             return_value=datetime(2026, 11, 14, 18, 59, 42),
         ) as mock_last_update,
         patch(
-            'simcc_etl.routines.soap_lattes.download_lattes_zip'
+            'simcc_etl.jobs.lattes.collect_xml.download_lattes_zip'
         ) as mock_download,
     ):
         stats = run_soap(None, settings=settings)
@@ -462,7 +462,7 @@ def test_soap_lattes_unchanged_remote_skips_zip_and_refreshes_mtime(tmp_path):
 
 
 def test_soap_lattes_newer_remote_triggers_zip_download(tmp_path):
-    from simcc_etl.routines.soap_lattes import run as run_soap
+    from simcc_etl.jobs.lattes.collect_xml import run as run_soap
 
     curr_dir = tmp_path / 'xml' / 'current'
     curr_dir.mkdir(parents=True)
@@ -483,19 +483,19 @@ def test_soap_lattes_newer_remote_triggers_zip_download(tmp_path):
 
     with (
         patch(
-            'simcc_etl.routines.soap_lattes._get_target_lattes_ids',
+            'simcc_etl.jobs.lattes.collect_xml._get_target_lattes_ids',
             return_value={'1966167015825708': 1},
         ),
         patch(
-            'simcc_etl.routines.soap_lattes.fetch_lattes_last_update',
+            'simcc_etl.jobs.lattes.collect_xml.fetch_lattes_last_update',
             return_value=datetime(2026, 11, 15, 9, 0, 0),
         ) as mock_last_update,
         patch(
-            'simcc_etl.routines.soap_lattes.download_lattes_zip',
+            'simcc_etl.jobs.lattes.collect_xml.download_lattes_zip',
             return_value=b'fake_zip',
         ) as mock_download,
         patch(
-            'simcc_etl.routines.soap_lattes.process_lattes_content',
+            'simcc_etl.jobs.lattes.collect_xml.process_lattes_content',
             return_value=True,
         ) as mock_process,
     ):
@@ -510,7 +510,7 @@ def test_soap_lattes_newer_remote_triggers_zip_download(tmp_path):
 
 
 def test_soap_lattes_remote_check_failure_falls_back_to_download(tmp_path):
-    from simcc_etl.routines.soap_lattes import run as run_soap
+    from simcc_etl.jobs.lattes.collect_xml import run as run_soap
 
     curr_dir = tmp_path / 'xml' / 'current'
     curr_dir.mkdir(parents=True)
@@ -531,19 +531,19 @@ def test_soap_lattes_remote_check_failure_falls_back_to_download(tmp_path):
 
     with (
         patch(
-            'simcc_etl.routines.soap_lattes._get_target_lattes_ids',
+            'simcc_etl.jobs.lattes.collect_xml._get_target_lattes_ids',
             return_value={'1966167015825708': 1},
         ),
         patch(
-            'simcc_etl.routines.soap_lattes.fetch_lattes_last_update',
+            'simcc_etl.jobs.lattes.collect_xml.fetch_lattes_last_update',
             return_value=None,
         ),
         patch(
-            'simcc_etl.routines.soap_lattes.download_lattes_zip',
+            'simcc_etl.jobs.lattes.collect_xml.download_lattes_zip',
             return_value=b'fake_zip',
         ) as mock_download,
         patch(
-            'simcc_etl.routines.soap_lattes.process_lattes_content',
+            'simcc_etl.jobs.lattes.collect_xml.process_lattes_content',
             return_value=True,
         ),
     ):
@@ -554,7 +554,7 @@ def test_soap_lattes_remote_check_failure_falls_back_to_download(tmp_path):
 
 
 def test_soap_lattes_force_bypasses_ttl_and_date_check(tmp_path):
-    from simcc_etl.routines.soap_lattes import run as run_soap
+    from simcc_etl.jobs.lattes.collect_xml import run as run_soap
 
     curr_dir = tmp_path / 'xml' / 'current'
     curr_dir.mkdir(parents=True)
@@ -572,18 +572,18 @@ def test_soap_lattes_force_bypasses_ttl_and_date_check(tmp_path):
 
     with (
         patch(
-            'simcc_etl.routines.soap_lattes._get_target_lattes_ids',
+            'simcc_etl.jobs.lattes.collect_xml._get_target_lattes_ids',
             return_value={'1966167015825708': 30},
         ),
         patch(
-            'simcc_etl.routines.soap_lattes.fetch_lattes_last_update'
+            'simcc_etl.jobs.lattes.collect_xml.fetch_lattes_last_update'
         ) as mock_last_update,
         patch(
-            'simcc_etl.routines.soap_lattes.download_lattes_zip',
+            'simcc_etl.jobs.lattes.collect_xml.download_lattes_zip',
             return_value=b'fake_zip',
         ) as mock_download,
         patch(
-            'simcc_etl.routines.soap_lattes.process_lattes_content',
+            'simcc_etl.jobs.lattes.collect_xml.process_lattes_content',
             return_value=True,
         ),
     ):
@@ -595,7 +595,7 @@ def test_soap_lattes_force_bypasses_ttl_and_date_check(tmp_path):
 
 
 def test_soap_lattes_check_last_update_disabled(tmp_path):
-    from simcc_etl.routines.soap_lattes import run as run_soap
+    from simcc_etl.jobs.lattes.collect_xml import run as run_soap
 
     curr_dir = tmp_path / 'xml' / 'current'
     curr_dir.mkdir(parents=True)
@@ -616,18 +616,18 @@ def test_soap_lattes_check_last_update_disabled(tmp_path):
 
     with (
         patch(
-            'simcc_etl.routines.soap_lattes._get_target_lattes_ids',
+            'simcc_etl.jobs.lattes.collect_xml._get_target_lattes_ids',
             return_value={'1966167015825708': 1},
         ),
         patch(
-            'simcc_etl.routines.soap_lattes.fetch_lattes_last_update'
+            'simcc_etl.jobs.lattes.collect_xml.fetch_lattes_last_update'
         ) as mock_last_update,
         patch(
-            'simcc_etl.routines.soap_lattes.download_lattes_zip',
+            'simcc_etl.jobs.lattes.collect_xml.download_lattes_zip',
             return_value=b'fake_zip',
         ) as mock_download,
         patch(
-            'simcc_etl.routines.soap_lattes.process_lattes_content',
+            'simcc_etl.jobs.lattes.collect_xml.process_lattes_content',
             return_value=True,
         ),
     ):

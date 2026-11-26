@@ -1,6 +1,6 @@
 from unittest.mock import MagicMock
 
-from simcc_etl.routines import seed_geo_reference as sgr
+from simcc_etl.jobs.reference import geo as sgr
 
 
 def test_reference_files_have_27_territories_and_all_ba_municipalities():

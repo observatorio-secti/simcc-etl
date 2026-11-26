@@ -1,21 +1,21 @@
 from collections import Counter
 from unittest.mock import MagicMock, patch
 
-from simcc_etl.routines.build_search_dictionary import (
+from simcc_etl.jobs.lattes.resolve_id10 import (
+    fetch_lattes_10_id,
+)
+from simcc_etl.jobs.metrics.classify_researchers import (
+    calculate_rank,
+)
+from simcc_etl.jobs.metrics.classify_researchers import (
+    run as run_classify,
+)
+from simcc_etl.jobs.metrics.search_dictionary import (
     extract_terms,
     merge_variants,
 )
-from simcc_etl.routines.classify_researchers import (
-    calculate_rank,
-)
-from simcc_etl.routines.classify_researchers import (
-    run as run_classify,
-)
-from simcc_etl.routines.import_program_research_lines import (
+from simcc_etl.jobs.reference.capes_research_lines import (
     run as run_import_lines,
-)
-from simcc_etl.routines.resolve_cnpq_lattes_id import (
-    fetch_lattes_10_id,
 )
 
 
@@ -97,13 +97,13 @@ def test_import_program_research_lines_empty():
 
 
 def test_run_seed_when_already_seeded():
-    from simcc_etl.routines.extract_lattes_hop import run_seed
+    from simcc_etl.jobs.lattes.extract_hop import run_seed
 
     session = MagicMock()
     session.execute.return_value.scalar.return_value = True
 
     with patch(
-        'simcc_etl.routines.extract_lattes_hop._run_hop_workflow'
+        'simcc_etl.jobs.lattes.extract_hop._run_hop_workflow'
     ) as mock_hop:
         stats = run_seed(session)
         assert stats.found == 0
@@ -112,14 +112,14 @@ def test_run_seed_when_already_seeded():
 
 
 def test_run_seed_when_not_seeded():
-    from simcc_etl.common import Stats
-    from simcc_etl.routines.extract_lattes_hop import run_seed
+    from simcc_etl.core.types import Stats
+    from simcc_etl.jobs.lattes.extract_hop import run_seed
 
     session = MagicMock()
     session.execute.return_value.scalar.return_value = False
 
     with patch(
-        'simcc_etl.routines.extract_lattes_hop._run_hop_workflow'
+        'simcc_etl.jobs.lattes.extract_hop._run_hop_workflow'
     ) as mock_hop:
         mock_hop.return_value = Stats(found=1, succeeded=1, failed=0)
         stats = run_seed(session)
@@ -128,14 +128,14 @@ def test_run_seed_when_not_seeded():
 
 
 def test_run_seed_force():
-    from simcc_etl.common import Stats
-    from simcc_etl.routines.extract_lattes_hop import run_seed
+    from simcc_etl.core.types import Stats
+    from simcc_etl.jobs.lattes.extract_hop import run_seed
 
     session = MagicMock()
     session.execute.return_value.scalar.return_value = True
 
     with patch(
-        'simcc_etl.routines.extract_lattes_hop._run_hop_workflow'
+        'simcc_etl.jobs.lattes.extract_hop._run_hop_workflow'
     ) as mock_hop:
         mock_hop.return_value = Stats(found=1, succeeded=1, failed=0)
         stats = run_seed(session, force=True)

@@ -3,21 +3,23 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
-from simcc_etl import pipeline
-from simcc_etl.common import Stats
-from simcc_etl.routines import import_labs
+from simcc_etl.core.settings import Settings
+from simcc_etl.core.types import Stats
+from simcc_etl.jobs.sync import labs as import_labs
+from simcc_etl.orchestration.profiles import PROFILES
+from simcc_etl.orchestration.registry import REGISTRY, register_all_routines
 
 
-def test_import_labs_registered_in_daily_pipeline():
-    assert 'import_labs' in pipeline.ROUTINES
-    assert 'import_labs' in pipeline.DEFAULT_ROUTINES
-    assert 'import_labs' in pipeline.NON_BLOCKING_ROUTINES
+def test_import_labs_registered_in_monthly_profile():
+    register_all_routines()
+    assert 'import_labs' in REGISTRY
+    assert 'import_labs' in PROFILES['monthly']
+    assert REGISTRY['import_labs'].blocking is False
 
 
 def test_clean_str():
     assert (
-        import_labs._clean_str('  Linha 1\r\nLinha  2\t ')
-        == 'Linha 1 Linha 2'
+        import_labs._clean_str('  Linha 1\r\nLinha  2\t ') == 'Linha 1 Linha 2'
     )
     assert import_labs._clean_str('   \n\r  ') is None
     assert import_labs._clean_str(None) is None
@@ -188,7 +190,7 @@ def test_save_labs_to_database_inserts_and_updates():
     )
 
 
-def test_run_fetches_and_filters_by_lattes_ids():
+def test_run_fetches_and_filters_by_lattes_ids(tmp_path):
     api_url = 'https://vip.uesc.br/list_labs_json'
     mock_resp = MagicMock()
     mock_resp.json.return_value = [
@@ -199,19 +201,20 @@ def test_run_fetches_and_filters_by_lattes_ids():
     mock_client.__enter__.return_value.get.return_value = mock_resp
 
     session = MagicMock()
+    settings = Settings(STORAGE_DIR=tmp_path, LABS_API_URL=api_url)
     with (
-        patch('simcc_etl.routines.import_labs.Settings') as mock_settings,
         patch(
-            'simcc_etl.routines.import_labs.httpx.Client',
+            'simcc_etl.clients.labs.httpx.Client',
             return_value=mock_client,
         ),
         patch(
-            'simcc_etl.routines.import_labs._save_labs_to_database',
+            'simcc_etl.jobs.sync.labs._save_labs_to_database',
             return_value=(1, 0),
         ) as save_mock,
     ):
-        mock_settings.return_value.LABS_API_URL = api_url
-        stats = import_labs.run(session, lattes_ids=['1111222233334444'])
+        stats = import_labs.run(
+            session, lattes_ids=['1111222233334444'], settings=settings
+        )
 
     assert stats == Stats(found=1, succeeded=1, failed=0)
     saved_labs = save_mock.call_args.args[1]
@@ -231,17 +234,15 @@ def test_run_raises_on_http_error_without_fallback(tmp_path):
     mock_client.__enter__.return_value.get.return_value = mock_resp
 
     session = MagicMock()
+    settings = Settings(STORAGE_DIR=tmp_path, LABS_API_URL=api_url)
     with (
-        patch('simcc_etl.routines.import_labs.Settings') as mock_settings,
         patch(
-            'simcc_etl.routines.import_labs.httpx.Client',
+            'simcc_etl.clients.labs.httpx.Client',
             return_value=mock_client,
         ),
+        pytest.raises(httpx.HTTPStatusError),
     ):
-        mock_settings.return_value.LABS_API_URL = api_url
-        mock_settings.return_value.seed_dir = tmp_path
-        with pytest.raises(httpx.HTTPStatusError):
-            import_labs.run(session)
+        import_labs.run(session, settings=settings)
 
 
 def test_run_falls_back_to_seed_file_on_http_error(tmp_path):
@@ -252,26 +253,26 @@ def test_run_falls_back_to_seed_file_on_http_error(tmp_path):
         'timed out', request=req
     )
 
-    seed_file = tmp_path / 'labs.json'
+    seed_dir = tmp_path / 'seed'
+    seed_dir.mkdir(parents=True, exist_ok=True)
+    seed_file = seed_dir / 'labs.json'
     seed_file.write_text(
         '[{"HashedID": "h-local", "id_lattes": ""}]', encoding='utf-8'
     )
 
     session = MagicMock()
+    settings = Settings(STORAGE_DIR=tmp_path, LABS_API_URL=api_url)
     with (
-        patch('simcc_etl.routines.import_labs.Settings') as mock_settings,
         patch(
-            'simcc_etl.routines.import_labs.httpx.Client',
+            'simcc_etl.clients.labs.httpx.Client',
             return_value=mock_client,
         ),
         patch(
-            'simcc_etl.routines.import_labs._save_labs_to_database',
+            'simcc_etl.jobs.sync.labs._save_labs_to_database',
             return_value=(1, 0),
         ) as save_mock,
     ):
-        mock_settings.return_value.LABS_API_URL = api_url
-        mock_settings.return_value.seed_dir = tmp_path
-        stats = import_labs.run(session)
+        stats = import_labs.run(session, settings=settings)
 
     assert stats == Stats(found=1, succeeded=1, failed=0)
     saved_labs = save_mock.call_args.args[1]

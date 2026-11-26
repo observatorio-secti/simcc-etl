@@ -1,10 +1,12 @@
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
-from simcc_etl.routines.import_capes_programs import (
+from simcc_etl.jobs.reference.capes_programs import (
     get_institutions_mapping,
     process_program_row,
-    run_researchers,
+)
+from simcc_etl.jobs.reference.capes_researchers import (
+    run as run_researchers,
 )
 
 
@@ -162,9 +164,10 @@ def test_run_researchers_inserts_only_current_year(tmp_path):
 
     settings_mock = MagicMock()
     settings_mock.seed_dir = tmp_path
+    settings_mock.raw_dir = tmp_path / 'raw'
 
     with patch(
-        'simcc_etl.routines.import_capes_programs.Settings',
+        'simcc_etl.jobs.reference.capes_researchers.Settings',
         return_value=settings_mock,
     ):
         stats = run_researchers(session)
@@ -197,9 +200,10 @@ def test_run_researchers_missing_csv(tmp_path):
     session = MagicMock()
     settings_mock = MagicMock()
     settings_mock.seed_dir = tmp_path
+    settings_mock.raw_dir = tmp_path / 'raw'
 
     with patch(
-        'simcc_etl.routines.import_capes_programs.Settings',
+        'simcc_etl.jobs.reference.capes_researchers.Settings',
         return_value=settings_mock,
     ):
         stats = run_researchers(session)

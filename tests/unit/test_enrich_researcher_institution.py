@@ -1,8 +1,12 @@
 from unittest.mock import MagicMock
 
 import pytest
+
 from simcc_etl.core.settings import Settings
-from simcc_etl.routines import enrich_researcher_institution as eri
+from simcc_etl.jobs.enrichment import institution_links as eri
+from simcc_etl.jobs.enrichment.institution_links import (
+    stages as eri_stages,
+)
 
 
 @pytest.mark.parametrize(
@@ -25,7 +29,7 @@ from simcc_etl.routines import enrich_researcher_institution as eri
     ],
 )
 def test_parse_workload(raw, expected):
-    assert eri.parse_workload(raw) == expected
+    assert eri_stages.parse_workload(raw) == expected
 
 
 def test_reference_files_resolve_real_ba_ceps_and_territories():
@@ -71,9 +75,21 @@ def _mock_session_with_db_maps(address_rows=None):
     inst_result = MagicMock()
     inst_result.mappings.return_value.all.return_value = [
         {'id': 'inst-ebmsp', 'acronym': 'EBMSP', 'name': 'Escola Bahiana'},
-        {'id': 'inst-ufob', 'acronym': 'UFOB', 'name': 'Universidade Federal do Oeste da Bahia'},
-        {'id': 'inst-ufrb', 'acronym': 'UFRB', 'name': 'Universidade Federal do Recôncavo da Bahia'},
-        {'id': 'inst-uesc', 'acronym': 'UESC', 'name': 'Universidade Estadual de Santa Cruz'},
+        {
+            'id': 'inst-ufob',
+            'acronym': 'UFOB',
+            'name': 'Universidade Federal do Oeste da Bahia',
+        },
+        {
+            'id': 'inst-ufrb',
+            'acronym': 'UFRB',
+            'name': 'Universidade Federal do Recôncavo da Bahia',
+        },
+        {
+            'id': 'inst-uesc',
+            'acronym': 'UESC',
+            'name': 'Universidade Estadual de Santa Cruz',
+        },
     ]
     city_result = MagicMock()
     city_result.mappings.return_value.all.return_value = [
@@ -218,7 +234,7 @@ def test_run_enriches_missing_researchers_from_address_cep(tmp_path):
             'address_institution': 'ufob',
             'researcher_institution_id': None,
         },
-        # Fallback para researcher.institution_id quando address_institution não casa
+        # Fallback para researcher.institution_id quando não casa
         {
             'researcher_id': 'res-3',
             'lattes_id': '3333333333333333',
@@ -247,9 +263,21 @@ def test_run_enriches_missing_researchers_from_address_cep(tmp_path):
     session = MagicMock()
     inst_result = MagicMock()
     inst_result.mappings.return_value.all.return_value = [
-        {'id': 'inst-ufob', 'acronym': 'UFOB', 'name': 'Universidade Federal do Oeste da Bahia'},
-        {'id': 'inst-ufrb', 'acronym': 'UFRB', 'name': 'Universidade Federal do Recôncavo da Bahia'},
-        {'id': 'inst-uesc', 'acronym': 'UESC', 'name': 'Universidade Estadual de Santa Cruz'},
+        {
+            'id': 'inst-ufob',
+            'acronym': 'UFOB',
+            'name': 'Universidade Federal do Oeste da Bahia',
+        },
+        {
+            'id': 'inst-ufrb',
+            'acronym': 'UFRB',
+            'name': 'Universidade Federal do Recôncavo da Bahia',
+        },
+        {
+            'id': 'inst-uesc',
+            'acronym': 'UESC',
+            'name': 'Universidade Estadual de Santa Cruz',
+        },
     ]
     city_result = MagicMock()
     city_result.mappings.return_value.all.return_value = [
@@ -274,9 +302,7 @@ def test_run_enriches_missing_researchers_from_address_cep(tmp_path):
 
     researchers_dir = tmp_path / 'researchers'
     researchers_dir.mkdir()
-    (researchers_dir / 'uesc.csv').write_text(
-        'lattes_id\n', encoding='utf-8'
-    )
+    (researchers_dir / 'uesc.csv').write_text('lattes_id\n', encoding='utf-8')
 
     # Sem pesquisadores nos CSVs e sem seed/researchers, o fallback roda
     stats = eri.run(
@@ -343,18 +369,20 @@ def test_resolve_address_location_city_uf_fallback_and_homonym_guard():
     ctx = _make_ctx()
 
     # CEP genérico 40000-000 falha no CepLookup, mas cidade+UF='BA' resolve
-    assert eri._resolve_address_location(
+    assert eri_stages._resolve_address_location(
         '40000-000', 'Salvador', 'BA', ctx
     ) == ('city-ssa', 'METROPOLITANA DE SALVADOR')
 
-    # Homônimo fora da BA (ex.: Valença/RJ) não recebe Território de Identidade da BA
-    assert eri._resolve_address_location(None, 'Valença', 'RJ', ctx) == (
+    # Homônimo fora da BA (Valença/RJ) não recebe Território da BA
+    assert eri_stages._resolve_address_location(
+        None, 'Valença', 'RJ', ctx
+    ) == (
         'city-val',
         None,
     )
 
 
-def test_stage_address_enrichment_updates_existing_nulls_and_guards_multilink():
+def test_stage_address_enrichment_updates_nulls_and_guards_multilink():
     ctx = _make_ctx()
     address_rows = [
         # Pesquisador com 1 vínculo existente sem território -> atualiza
@@ -381,7 +409,7 @@ def test_stage_address_enrichment_updates_existing_nulls_and_guards_multilink():
             'existing_institution_id': 'inst-ufba',
             'link_count': 2,
         },
-        # Multi-vínculo: endereço é UFBA, vínculo é UEFS -> NÃO sobrescreve UEFS
+        # Multi-vínculo: endereço é UFBA, vínculo é UEFS -> não sobrescreve
         {
             'researcher_id': 'res-multi',
             'lattes_id': '2222222222222222',
@@ -400,7 +428,9 @@ def test_stage_address_enrichment_updates_existing_nulls_and_guards_multilink():
     update_res = MagicMock()
     session.execute.side_effect = [addr_res, update_res]
 
-    found, succeeded, failed = eri._stage_address_enrichment(session, ctx)
+    found, succeeded, failed = eri_stages._stage_address_enrichment(
+        session, ctx
+    )
     assert found == 3
     assert succeeded == 2
     assert failed == 1
@@ -421,7 +451,7 @@ def test_stage_institution_headquarters_updates_single_center_only():
     res3 = MagicMock(rowcount=30)
     session.execute.side_effect = [res1, res2, res3]
 
-    updated = eri._stage_institution_headquarters(session, ctx)
+    updated = eri_stages._stage_institution_headquarters(session, ctx)
     assert updated == 60
     assert session.execute.call_count == 3
     called_insts = [
@@ -506,7 +536,7 @@ def test_stage_rpe_workload_prioritizes_formal_and_filters_noise():
     update_res = MagicMock()
     session.execute.side_effect = [rpe_res, update_res]
 
-    found, succeeded, failed = eri._stage_rpe_workload(session, ctx)
+    found, succeeded, failed = eri_stages._stage_rpe_workload(session, ctx)
     assert found == 5
     assert succeeded == 2
     assert failed == 2

@@ -1,0 +1,14 @@
+# Crontab operacional do simcc-etl
+# Ajuste SIMCC_ETL_DIR para o caminho absoluto do repositório no servidor.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+SIMCC_ETL_DIR=/opt/simcc-etl
+
+# Perfil diário — todo dia às 02:00
+0 2 * * * cd "$SIMCC_ETL_DIR" && ./deploy/cron/run-profile.sh daily >> "$SIMCC_ETL_DIR/logs/cron-daily.log" 2>&1
+
+# Perfil mensal — dia 1 de cada mês às 04:00
+0 4 1 * * cd "$SIMCC_ETL_DIR" && ./deploy/cron/run-profile.sh monthly >> "$SIMCC_ETL_DIR/logs/cron-monthly.log" 2>&1
+
+# Perfil semestral — dia 1 de janeiro e julho às 05:00
+0 5 1 1,7 * cd "$SIMCC_ETL_DIR" && ./deploy/cron/run-profile.sh semiannual >> "$SIMCC_ETL_DIR/logs/cron-semiannual.log" 2>&1

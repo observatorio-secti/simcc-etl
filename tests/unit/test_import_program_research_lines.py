@@ -1,24 +1,24 @@
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
-from simcc_etl.common import Stats
-from simcc_etl.routines import import_program_research_lines
+from simcc_etl.core.settings import Settings
+from simcc_etl.core.types import Stats
+from simcc_etl.jobs.reference import capes_research_lines
 
 
 def _write_csv(tmp_path: Path, content: str) -> Path:
-    csv_path = tmp_path / 'program_research_lines.csv'
+    seed_dir = tmp_path / 'seed'
+    seed_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = seed_dir / 'program_research_lines.csv'
     csv_path.write_text(content, encoding='utf-8')
     return csv_path
 
 
 def test_import_program_research_lines_missing_csv(tmp_path: Path):
     session = MagicMock()
-    missing_path = tmp_path / 'does_not_exist.csv'
+    settings = Settings(STORAGE_DIR=tmp_path)
 
-    with patch.object(
-        import_program_research_lines, 'SEED_CSV_PATH', missing_path
-    ):
-        stats = import_program_research_lines.run(session)
+    stats = capes_research_lines.run(session, settings=settings)
 
     assert stats == Stats(found=0, succeeded=0, failed=0)
     session.execute.assert_not_called()
@@ -27,7 +27,7 @@ def test_import_program_research_lines_missing_csv(tmp_path: Path):
 def test_import_program_research_lines_formats_before_upsert(
     tmp_path: Path,
 ):
-    csv_path = _write_csv(
+    _write_csv(
         tmp_path,
         'Código do Programa,Programa,Nome,Área de Concentração,'
         'Data de Início,Data de Fim\n'
@@ -42,10 +42,9 @@ def test_import_program_research_lines_formats_before_upsert(
     upsert_res = MagicMock()
     session.execute.side_effect = [prog_res, upsert_res]
 
-    with patch.object(
-        import_program_research_lines, 'SEED_CSV_PATH', csv_path
-    ):
-        stats = import_program_research_lines.run(session)
+    stats = capes_research_lines.run(
+        session, settings=Settings(STORAGE_DIR=tmp_path)
+    )
 
     assert stats == Stats(found=1, succeeded=1, failed=0)
     assert session.execute.call_count == 2
@@ -64,7 +63,7 @@ def test_import_program_research_lines_formats_before_upsert(
 def test_import_program_research_lines_deduplicates_and_skips_invalid(
     tmp_path: Path,
 ):
-    csv_path = _write_csv(
+    _write_csv(
         tmp_path,
         'Código do Programa,Programa,Nome,Área de Concentração,'
         'Data de Início,Data de Fim\n'
@@ -82,10 +81,9 @@ def test_import_program_research_lines_deduplicates_and_skips_invalid(
     upsert_res = MagicMock()
     session.execute.side_effect = [prog_res, upsert_res]
 
-    with patch.object(
-        import_program_research_lines, 'SEED_CSV_PATH', csv_path
-    ):
-        stats = import_program_research_lines.run(session)
+    stats = capes_research_lines.run(
+        session, settings=Settings(STORAGE_DIR=tmp_path)
+    )
 
     assert stats.found == 5
     assert stats.succeeded == 1

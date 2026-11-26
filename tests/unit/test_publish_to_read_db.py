@@ -2,10 +2,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from simcc_etl.routines.publish_to_read_db import (
+from simcc_etl.jobs.publish.read_db import (
     EXCLUDED_TABLES,
     PublishResult,
-    _record_mv_refresh_metadata,
+    _record_mv_refresh_metadata,  # noqa: PLC2701
     bump_redis_cache,
     compare_schemas,
     mview_creation_order,
@@ -110,12 +110,10 @@ def test_run_publishes_via_staging(monkeypatch):
     monkeypatch.setenv('REDIS_URL', 'redis://localhost:6379/0')
     with (
         patch(
-            'simcc_etl.routines.publish_to_read_db.publish_via_staging',
+            'simcc_etl.jobs.publish.read_db.publish_via_staging',
             return_value=PublishResult(tables=81, mviews=15),
         ) as mock_publish,
-        patch(
-            'simcc_etl.routines.publish_to_read_db.bump_redis_cache'
-        ) as mock_bump,
+        patch('simcc_etl.jobs.publish.read_db.bump_redis_cache') as mock_bump,
     ):
         stats = run(MagicMock())
 
@@ -131,10 +129,10 @@ def test_run_same_database_only_refreshes(monkeypatch):
     monkeypatch.setenv('REDIS_URL', '')
     with (
         patch(
-            'simcc_etl.routines.publish_to_read_db.publish_via_staging'
+            'simcc_etl.jobs.publish.read_db.publish_via_staging'
         ) as mock_publish,
         patch(
-            'simcc_etl.routines.publish_to_read_db.refresh_materialized_views',
+            'simcc_etl.jobs.publish.read_db.refresh_materialized_views',
             return_value=15,
         ),
     ):
@@ -186,7 +184,7 @@ def test_refresh_materialized_views_records_metadata():
     conn.cursor.return_value.__enter__.return_value = cur
 
     with patch(
-        'simcc_etl.routines.publish_to_read_db._connect',
+        'simcc_etl.jobs.publish.read_db._connect',
         return_value=conn,
     ):
         count = refresh_materialized_views('postgresql://u@r:5432/read')

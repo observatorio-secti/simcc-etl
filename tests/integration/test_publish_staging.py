@@ -9,7 +9,7 @@ import pytest
 pytest.importorskip('testcontainers.postgres')
 from testcontainers.postgres import PostgresContainer  # noqa: E402
 
-from simcc_etl.routines import publish_to_read_db as pub  # noqa: E402
+from simcc_etl.jobs.publish import read_db as pub  # noqa: E402
 
 pytestmark = pytest.mark.integration
 

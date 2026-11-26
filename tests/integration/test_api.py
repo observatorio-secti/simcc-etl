@@ -3,9 +3,11 @@ from uuid import uuid4
 from fastapi import status
 from fastapi.testclient import TestClient
 
-from simcc_etl.app import app
+from simcc_etl.api.app import app
 from simcc_etl.core.settings import Settings
+from simcc_etl.orchestration import register_all_routines
 
+register_all_routines()
 client = TestClient(app)
 API_KEY = Settings().ETL_API_KEY
 
@@ -32,14 +34,41 @@ def test_list_routines_authorized():
     assert 'refresh_search_views' not in ids
     assert 'publish_to_read_db' in ids
     first = data[0]
-    assert {'id', 'title', 'description', 'category'} <= set(first.keys())
+    assert {
+        'id',
+        'title',
+        'description',
+        'category',
+        'kind',
+        'schedule',
+    } <= set(first.keys())
     assert first['category'] in {
         'collection',
+        'scraping',
         'processing',
         'consolidation',
         'indicators',
         'integration',
     }
+    assert first['kind'] in {'job', 'scraper'}
+    assert first['schedule'] in {'daily', 'monthly', 'semiannual', 'manual'}
+
+
+def test_list_profiles_unauthorized():
+    response = client.get('/profiles')
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+
+def test_list_profiles_authorized():
+    response = client.get('/profiles', headers={'X-ETL-API-Key': API_KEY})
+    assert response.status_code == status.HTTP_200_OK
+    data = response.json()
+    assert set(data.keys()) == {'daily', 'monthly', 'semiannual', 'seed'}
+    assert 'hop_seed' not in data['daily']
+    assert 'publish_to_read_db' in data['daily']
+    assert 'scrape_oda_groups' in data['monthly']
+    assert 'scrape_capes' in data['semiannual']
+    assert 'hop_seed' in data['seed']
 
 
 def test_openapi_declares_routine_category_enum():
@@ -51,6 +80,7 @@ def test_openapi_declares_routine_category_enum():
     enum_schema = schema['components']['schemas']['RoutineCategory']
     assert enum_schema['enum'] == [
         'collection',
+        'scraping',
         'processing',
         'consolidation',
         'indicators',

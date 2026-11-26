@@ -1,46 +1,20 @@
-from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock, patch
+import json
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from simcc_etl.routines.export_oda_research_groups import (
-    _build_record,
-    _deduplicate_records,
-    _save_groups_to_database,
+from simcc_etl.core.settings import Settings
+from simcc_etl.core.types import Stats
+from simcc_etl.jobs.sync.oda_groups import (
+    _build_record,  # noqa: PLC2701
+    _deduplicate_records,  # noqa: PLC2701
+    _save_groups_to_database,  # noqa: PLC2701
     run,
-    should_run_sync,
 )
-
-
-def test_should_run_sync_no_previous_run():
-    session = MagicMock()
-    mock_res = MagicMock()
-    mock_res.scalar.return_value = None
-    session.execute.return_value = mock_res
-
-    assert should_run_sync(session, interval_days=7) is True
-
-
-def test_should_run_sync_recent_run():
-    session = MagicMock()
-    mock_res = MagicMock()
-    # Executou há 2 dias
-    mock_res.scalar.return_value = datetime.now(timezone.utc) - timedelta(days=2)
-    session.execute.return_value = mock_res
-
-    assert should_run_sync(session, interval_days=7) is False
-
-
-def test_should_run_sync_old_run():
-    session = MagicMock()
-    mock_res = MagicMock()
-    # Executou há 8 dias
-    mock_res.scalar.return_value = datetime.now(timezone.utc) - timedelta(days=8)
-    session.execute.return_value = mock_res
-
-    assert should_run_sync(session, interval_days=7) is True
+from simcc_etl.scrapers import oda as oda_scraper
+from simcc_etl.scrapers.base import RawSnapshotWriter, read_latest_snapshot
 
 
 def test_build_record():
@@ -51,7 +25,13 @@ def test_build_record():
         'areaPredominante': 'Ciência da Computação',
         'anoFormacao': 2020,
         'situacao': 'CERTIFICADO',
-        'instituicoes': [{'sigla': 'UESC', 'nome': 'Universidade Estadual de Santa Cruz', 'tipoRelacao': 'SEDE'}],
+        'instituicoes': [
+            {
+                'sigla': 'UESC',
+                'nome': 'Universidade Estadual de Santa Cruz',
+                'tipoRelacao': 'SEDE',
+            }
+        ],
     }
     leaders = [{'name': 'Líder 1', 'lattes_id': '1111222233334444'}]
 
@@ -65,14 +45,14 @@ def test_build_record():
 
 def test_save_groups_to_database():
     session = MagicMock()
-    # Mock do _get_researcher_lattes_map
     res_mock = MagicMock()
     res_mock.mappings.return_value.all.return_value = [
         {'id': 'uuid-res-1', 'lattes_id': '1111222233334444'}
     ]
-    # Mock do upsert_group_sql returning id
     upsert_mock = MagicMock()
-    upsert_mock.mappings.return_value.first.return_value = {'id': 'uuid-group-1'}
+    upsert_mock.mappings.return_value.first.return_value = {
+        'id': 'uuid-group-1'
+    }
 
     session.execute.side_effect = [res_mock, upsert_mock, MagicMock()]
 
@@ -95,43 +75,69 @@ def test_save_groups_to_database():
     assert session.commit.called
 
 
-def test_run_skips_when_recent():
+def test_oda_scraper_writes_snapshot(tmp_path):
     session = MagicMock()
+    settings = Settings(STORAGE_DIR=tmp_path)
+    paired = [
+        (
+            {
+                'id': 'oda-1',
+                'dgpId': 'dgp-1',
+                'nome': 'Grupo Teste',
+                'instituicoes': [{'sigla': 'UESC', 'nome': 'UESC'}],
+            },
+            [{'name': 'Líder 1', 'lattes_id': '1111222233334444'}],
+        )
+    ]
+
     with patch(
-        'simcc_etl.routines.export_oda_research_groups.should_run_sync',
-        return_value=False,
+        'simcc_etl.scrapers.oda.OdaClient.fetch_groups_and_leaders',
+        new=AsyncMock(return_value=paired),
     ):
-        stats = run(session, force=False)
-        assert stats.found == 0
-        assert stats.succeeded == 0
-        assert stats.failed == 0
+        stats = oda_scraper.run(session, settings=settings)
+
+    assert stats == Stats(found=1, succeeded=1, failed=0)
+    snapshot = read_latest_snapshot(settings.raw_dir, 'oda')
+    assert snapshot is not None
+    snapshot_dir, manifest = snapshot
+    assert manifest['record_count'] == 1
+    assert (snapshot_dir / 'groups.json').is_file()
 
 
-def test_should_run_sync_zero_interval_returns_true():
+def test_oda_sync_reads_latest_snapshot(tmp_path):
     session = MagicMock()
-    mock_res = MagicMock()
-    mock_res.scalar.return_value = datetime.now(timezone.utc)
-    session.execute.return_value = mock_res
+    settings = Settings(STORAGE_DIR=tmp_path, ODA_API_URL='')
+    payload = [
+        {
+            'group': {
+                'id': 'oda-1',
+                'dgpId': 'dgp-1',
+                'nome': 'Grupo Snapshot',
+                'instituicoes': [{'sigla': 'UESC', 'nome': 'UESC'}],
+            },
+            'leaders': [{'name': 'Líder 1', 'lattes_id': '1111222233334444'}],
+        }
+    ]
+    RawSnapshotWriter(settings.raw_dir, 'oda').write(
+        {'groups.json': json.dumps(payload)},
+        record_count=1,
+    )
 
-    assert should_run_sync(session, interval_days=0) is True
+    with patch(
+        'simcc_etl.jobs.sync.oda_groups._save_groups_to_database',
+        return_value=(1, 0),
+    ) as save_mock:
+        stats = run(session, settings=settings)
+
+    assert stats == Stats(found=1, succeeded=1, failed=0)
+    saved_records = save_mock.call_args.args[1]
+    assert len(saved_records) == 1
+    assert saved_records[0]['name'] == 'Grupo Snapshot'
 
 
-def test_should_run_sync_sql_avoids_jsonb_question_operator():
+def test_run_raises_on_oda_http_502(tmp_path):
     session = MagicMock()
-    mock_res = MagicMock()
-    mock_res.scalar.return_value = None
-    session.execute.return_value = mock_res
-
-    should_run_sync(session, interval_days=7)
-
-    stmt = session.execute.call_args.args[0]
-    sql_text = str(stmt)
-    assert '?' not in sql_text
-    assert "steps->'export_oda_research_groups'->>'status'" in sql_text
-
-
-def test_run_raises_on_oda_http_502():
-    session = MagicMock()
+    settings = Settings(STORAGE_DIR=tmp_path)
     transport = httpx.MockTransport(
         lambda request: httpx.Response(502, request=request)
     )
@@ -143,16 +149,17 @@ def test_run_raises_on_oda_http_502():
 
     with (
         patch(
-            'simcc_etl.routines.export_oda_research_groups.httpx.AsyncClient',
+            'simcc_etl.clients.oda.httpx.AsyncClient',
             side_effect=_mock_client,
         ),
         pytest.raises(httpx.HTTPStatusError),
     ):
-        run(session, force=True)
+        run(session, settings=settings)
 
 
-def test_run_raises_on_oda_connection_error():
+def test_run_raises_on_oda_connection_error(tmp_path):
     session = MagicMock()
+    settings = Settings(STORAGE_DIR=tmp_path)
 
     def _raise_connect_error(request):
         raise httpx.ConnectError('connection refused', request=request)
@@ -166,12 +173,12 @@ def test_run_raises_on_oda_connection_error():
 
     with (
         patch(
-            'simcc_etl.routines.export_oda_research_groups.httpx.AsyncClient',
+            'simcc_etl.clients.oda.httpx.AsyncClient',
             side_effect=_mock_client,
         ),
         pytest.raises(httpx.ConnectError),
     ):
-        run(session, force=True)
+        run(session, settings=settings)
 
 
 def test_deduplicate_records_prefers_certified_and_latest_year():
@@ -216,7 +223,9 @@ def test_save_groups_to_database_falls_back_on_name_institution_conflict():
 
     session.execute.side_effect = [
         res_mock,
-        IntegrityError('dup', {}, Exception('uq_research_group_name_institution')),
+        IntegrityError(
+            'dup', {}, Exception('uq_research_group_name_institution')
+        ),
         fallback_mock,
     ]
 

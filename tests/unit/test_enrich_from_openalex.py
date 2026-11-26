@@ -4,10 +4,15 @@ from unittest.mock import MagicMock, patch
 import pytest
 from sqlalchemy.exc import OperationalError
 
-from simcc_etl.routines.enrich_from_openalex import (
+from simcc_etl.clients.openalex import (
+    OpenAlexClient,
+)
+from simcc_etl.clients.openalex import (
+    get_or_fetch_payload as _get_or_fetch_payload,
+)
+from simcc_etl.jobs.sync.openalex import (
     _build_abstract,  # noqa: PLC2701
     _clean_orcid,  # noqa: PLC2701
-    _get_or_fetch_payload,  # noqa: PLC2701
     _partition_unseen_and_retry,  # noqa: PLC2701
     _safe_get,  # noqa: PLC2701
     run,
@@ -287,14 +292,17 @@ def test_api_fetch_failures_do_not_reset_batch_counter(
 
 def test_partition_unseen_and_retry_orders_404_last(tmp_path):
     """Testa particionamento jogando registros com 404 para o fim."""
-    not_found_dir = tmp_path / 'not_found'
+    not_found_dir = tmp_path / 'not_found' / 'article'
     not_found_dir.mkdir(parents=True)
     # Marca art_1 e art_3 como 404
     (not_found_dir / 'art_1.json').write_text('{"status_code": 404}')
     (not_found_dir / 'art_3.json').write_text('{"status_code": 404}')
 
     rows = [{'id': f'art_{i}'} for i in range(5)]
-    ordered = _partition_unseen_and_retry(rows, not_found_dir)
+    known_404 = OpenAlexClient(storage_dir=tmp_path).known_not_found_ids(
+        'article'
+    )
+    ordered = _partition_unseen_and_retry(rows, known_404)
 
     ordered_ids = [r['id'] for r in ordered]
     # art_0, art_2, art_4 (inéditos) primeiro; art_1, art_3 no final

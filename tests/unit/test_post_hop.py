@@ -5,25 +5,23 @@ import httpx
 import polars as pl
 import pytest
 
+from simcc_etl.clients.admin_api import AdminApiClient
 from simcc_etl.core.settings import Settings
-from simcc_etl.routines.aggregate_researcher_production import (
+from simcc_etl.jobs.lattes.sanitize import SQL_STEPS
+from simcc_etl.jobs.lattes.sanitize import run as run_sanitize
+from simcc_etl.jobs.metrics.aggregate_production import (
     run as run_aggregate,
 )
-from simcc_etl.routines.sanitize_lattes_data import (
-    SQL_STEPS,
-    _sync_institutions,
-    _sync_researcher_institutions,
-    fetch_admin_metadata_parquet,
+from simcc_etl.jobs.sync.admin_metadata import (
+    _sync_institutions,  # noqa: PLC2701
+    _sync_researcher_institutions,  # noqa: PLC2701
     sync_admin_data,
 )
-from simcc_etl.routines.sanitize_lattes_data import run as run_sanitize
 
 
-@patch('simcc_etl.routines.sanitize_lattes_data.sync_admin_data')
-def test_sanitize_lattes_data_success(mock_sync):
+def test_sanitize_lattes_data_success():
     session = MagicMock()
     stats = run_sanitize(session)
-    mock_sync.assert_called_once_with(session, settings=None)
     assert stats.found == len(SQL_STEPS)
     assert stats.succeeded == len(SQL_STEPS)
     assert stats.failed == 0
@@ -31,8 +29,7 @@ def test_sanitize_lattes_data_success(mock_sync):
     assert session.commit.call_count == len(SQL_STEPS)
 
 
-@patch('simcc_etl.routines.sanitize_lattes_data.sync_admin_data')
-def test_sanitize_lattes_data_error(mock_sync):
+def test_sanitize_lattes_data_error():
     session = MagicMock()
     session.execute.side_effect = Exception('Database error')
     with pytest.raises(Exception, match='Database error'):
@@ -40,7 +37,9 @@ def test_sanitize_lattes_data_error(mock_sync):
     session.rollback.assert_called_once()
 
 
-@patch('simcc_etl.routines.sanitize_lattes_data.fetch_admin_metadata_parquet')
+@patch(
+    'simcc_etl.jobs.sync.admin_metadata.AdminApiClient.fetch_metadata_parquets'
+)
 def test_sync_admin_data_full(mock_fetch, tmp_path):
     inst_path = tmp_path / 'institutions.parquet'
     col_path = tmp_path / 'collections.parquet'
@@ -105,7 +104,7 @@ def test_fetch_admin_metadata_parquet(tmp_path):
     mock_resp.raise_for_status = MagicMock()
 
     with patch('httpx.Client.get', return_value=mock_resp) as mock_get:
-        paths = fetch_admin_metadata_parquet(settings)
+        paths = AdminApiClient(settings).fetch_metadata_parquets()
         assert len(paths) == 4
         assert mock_get.call_count == 4
         for p in paths.values():
@@ -127,7 +126,7 @@ def test_fetch_admin_metadata_parquet_error(tmp_path):
 
     with patch('httpx.Client.get', return_value=mock_resp):
         with pytest.raises(RuntimeError, match='Erro ao obter metadados'):
-            fetch_admin_metadata_parquet(settings)
+            AdminApiClient(settings).fetch_metadata_parquets()
 
 
 def test_aggregate_researcher_production_all():
@@ -228,8 +227,12 @@ def test_sync_researcher_institutions_deletes_removed_and_clears_fk():
     _sync_researcher_institutions(write_session, df_ri)
 
     sql_calls = [str(c.args[0]) for c in write_session.execute.call_args_list]
-    assert any('INSERT INTO public.researcher_institution' in s for s in sql_calls)
+    assert any(
+        'INSERT INTO public.researcher_institution' in s for s in sql_calls
+    )
     assert any('CREATE TEMP TABLE _admin_ri' in s for s in sql_calls)
-    assert any('DELETE FROM public.researcher_institution ri' in s for s in sql_calls)
+    assert any(
+        'DELETE FROM public.researcher_institution ri' in s for s in sql_calls
+    )
     assert any('UPDATE public.researcher r' in s for s in sql_calls)
     write_session.commit.assert_called_once()

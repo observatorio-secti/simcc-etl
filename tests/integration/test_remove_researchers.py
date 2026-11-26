@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 pytest.importorskip('testcontainers.postgres')
 from testcontainers.postgres import PostgresContainer  # noqa: E402
 
-from simcc_etl.routines.remove_researchers import (  # noqa: E402
+from simcc_etl.jobs.lattes.remove_researchers import (  # noqa: E402
     run as run_remove_researchers,
 )
 

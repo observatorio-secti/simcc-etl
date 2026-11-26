@@ -1,9 +1,26 @@
+from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from simcc_etl import pipeline
-from simcc_etl.common import Stats
+from simcc_etl.core.locking import AlreadyRunningError
+from simcc_etl.core.types import (
+    RoutineCategory,
+    RoutineKind,
+    ScheduleCadence,
+    Stats,
+)
+from simcc_etl.orchestration import (
+    PROFILES,
+    REGISTRY,
+    RoutineSpec,
+    get_profile_routines,
+    get_routine_catalog,
+    get_routine_spec,
+    list_profiles,
+    register_all_routines,
+    runner,
+)
 
 
 def _make_mock_engine_and_session():
@@ -14,24 +31,57 @@ def _make_mock_engine_and_session():
     return engine, lock_conn, session
 
 
-def test_export_oda_research_groups_is_non_blocking():
-    assert 'export_oda_research_groups' in pipeline.NON_BLOCKING_ROUTINES
+def _make_spec(
+    routine_id: str,
+    fn,
+    *,
+    blocking: bool = True,
+    lock_scope: str = 'write_db',
+) -> RoutineSpec:
+    return RoutineSpec(
+        id=routine_id,
+        fn=fn,
+        title=routine_id,
+        description=f'Test {routine_id}',
+        kind=RoutineKind.JOB,
+        category=RoutineCategory.PROCESSING,
+        schedule=ScheduleCadence.DAILY,
+        lock_scope=lock_scope,
+        blocking=blocking,
+    )
 
 
-def test_routine_catalog_covers_all_non_alias_routines():
-    catalog = pipeline.get_routine_catalog()
+def test_profiles_only_reference_registered_routines():
+    register_all_routines()
+    assert set(list_profiles()) == {'daily', 'monthly', 'semiannual', 'seed'}
+    for profile_name in PROFILES:
+        for routine_id in get_profile_routines(profile_name):
+            assert routine_id in REGISTRY, (
+                f'{routine_id!r} from profile {profile_name!r} not in REGISTRY'
+            )
+
+
+def test_sync_oda_and_import_labs_are_non_blocking():
+    register_all_routines()
+    oda_spec = get_routine_spec('sync_oda_research_groups')
+    labs_spec = get_routine_spec('import_labs')
+    assert oda_spec is not None
+    assert oda_spec.blocking is False
+    assert labs_spec is not None
+    assert labs_spec.blocking is False
+
+
+def test_routine_catalog_covers_registered_routines():
+    register_all_routines()
+    catalog = get_routine_catalog()
     catalog_ids = [item['id'] for item in catalog]
-    expected_ids = [
-        name for name in pipeline.ROUTINES if name not in pipeline.ROUTINE_ALIASES
-    ]
-    assert catalog_ids == expected_ids
-    for alias in pipeline.ROUTINE_ALIASES:
-        assert alias in pipeline.ROUTINES
-        assert alias not in catalog_ids
+    assert catalog_ids == list(REGISTRY.keys())
     for item in catalog:
         assert item['title']
         assert item['description']
-        assert isinstance(item['category'], pipeline.RoutineCategory)
+        assert item['kind'] in {'job', 'scraper'}
+        assert item['category'] in {c.value for c in RoutineCategory}
+        assert item['schedule'] in {s.value for s in ScheduleCadence}
 
 
 def test_run_pipeline_continues_when_non_blocking_routine_fails(monkeypatch):
@@ -39,7 +89,7 @@ def test_run_pipeline_continues_when_non_blocking_routine_fails(monkeypatch):
     executed: list[str] = []
 
     def failing_oda(sess, lattes_ids=None):
-        executed.append('export_oda_research_groups')
+        executed.append('sync_oda_research_groups')
         raise RuntimeError('ODA API fora do ar')
 
     def succeeding_next(sess, lattes_ids=None):
@@ -47,29 +97,37 @@ def test_run_pipeline_continues_when_non_blocking_routine_fails(monkeypatch):
         return Stats(found=5, succeeded=4, failed=1)
 
     monkeypatch.setitem(
-        pipeline.ROUTINES, 'export_oda_research_groups', failing_oda
+        REGISTRY,
+        'sync_oda_research_groups',
+        _make_spec('sync_oda_research_groups', failing_oda, blocking=False),
     )
-    monkeypatch.setitem(pipeline.ROUTINES, 'after_oda', succeeding_next)
+    monkeypatch.setitem(
+        REGISTRY,
+        'after_oda',
+        _make_spec('after_oda', succeeding_next, blocking=True),
+    )
 
     with (
-        patch.object(pipeline, 'get_write_engine', return_value=engine),
-        patch.object(pipeline, 'create_etl_tables'),
-        patch.object(pipeline, 'try_acquire_lock', return_value=True),
-        patch.object(pipeline, 'release_lock', return_value=True) as rel_mock,
-        patch.object(pipeline, 'get_write_session', return_value=session),
-        patch.object(pipeline, 'logger') as logger_mock,
+        patch.object(runner, 'get_write_engine', return_value=engine),
+        patch.object(runner, 'create_etl_tables'),
+        patch.object(runner, 'try_acquire_lock', return_value=True),
+        patch.object(runner, 'release_lock', return_value=True) as rel_mock,
+        patch.object(runner, 'get_write_session', return_value=session),
+        patch.object(runner, 'start_consistency_reports', return_value=[]),
+        patch.object(runner, 'finish_consistency_reports'),
+        patch.object(runner, 'logger') as logger_mock,
     ):
-        etl_run = pipeline.run_pipeline(
-            routines=['export_oda_research_groups', 'after_oda'],
+        etl_run = runner.run_pipeline(
+            routines=['sync_oda_research_groups', 'after_oda'],
             triggered_by='test',
         )
 
-    assert executed == ['export_oda_research_groups', 'after_oda']
+    assert executed == ['sync_oda_research_groups', 'after_oda']
     assert etl_run.status == 'SUCCEEDED'
     assert etl_run.error_message is None
     assert etl_run.current_routine is None
 
-    oda_step = etl_run.steps['export_oda_research_groups']
+    oda_step = etl_run.steps['sync_oda_research_groups']
     assert oda_step['status'] == 'FAILED'
     assert oda_step['error'] == 'ODA API fora do ar'
     assert oda_step['non_blocking'] is True
@@ -103,18 +161,28 @@ def test_run_pipeline_stops_when_blocking_routine_fails(monkeypatch):
         executed.append('after_blocking')
         return Stats(found=1, succeeded=1, failed=0)
 
-    monkeypatch.setitem(pipeline.ROUTINES, 'blocking_step', failing_blocking)
-    monkeypatch.setitem(pipeline.ROUTINES, 'after_blocking', should_not_run)
+    monkeypatch.setitem(
+        REGISTRY,
+        'blocking_step',
+        _make_spec('blocking_step', failing_blocking, blocking=True),
+    )
+    monkeypatch.setitem(
+        REGISTRY,
+        'after_blocking',
+        _make_spec('after_blocking', should_not_run, blocking=True),
+    )
 
     with (
-        patch.object(pipeline, 'get_write_engine', return_value=engine),
-        patch.object(pipeline, 'create_etl_tables'),
-        patch.object(pipeline, 'try_acquire_lock', return_value=True),
-        patch.object(pipeline, 'release_lock', return_value=True) as rel_mock,
-        patch.object(pipeline, 'get_write_session', return_value=session),
+        patch.object(runner, 'get_write_engine', return_value=engine),
+        patch.object(runner, 'create_etl_tables'),
+        patch.object(runner, 'try_acquire_lock', return_value=True),
+        patch.object(runner, 'release_lock', return_value=True) as rel_mock,
+        patch.object(runner, 'get_write_session', return_value=session),
+        patch.object(runner, 'start_consistency_reports', return_value=[]),
+        patch.object(runner, 'finish_consistency_reports'),
         pytest.raises(RuntimeError, match='erro crítico'),
     ):
-        pipeline.run_pipeline(
+        runner.run_pipeline(
             routines=['blocking_step', 'after_blocking'],
             triggered_by='test',
         )
@@ -145,19 +213,25 @@ def test_run_pipeline_passes_force_only_when_supported(monkeypatch):
         called_no_force.append(True)
         return Stats(found=1, succeeded=1, failed=0)
 
-    monkeypatch.setitem(pipeline.ROUTINES, 'with_force', routine_with_force)
     monkeypatch.setitem(
-        pipeline.ROUTINES, 'without_force', routine_without_force
+        REGISTRY, 'with_force', _make_spec('with_force', routine_with_force)
+    )
+    monkeypatch.setitem(
+        REGISTRY,
+        'without_force',
+        _make_spec('without_force', routine_without_force),
     )
 
     with (
-        patch.object(pipeline, 'get_write_engine', return_value=engine),
-        patch.object(pipeline, 'create_etl_tables'),
-        patch.object(pipeline, 'try_acquire_lock', return_value=True),
-        patch.object(pipeline, 'release_lock', return_value=True),
-        patch.object(pipeline, 'get_write_session', return_value=session),
+        patch.object(runner, 'get_write_engine', return_value=engine),
+        patch.object(runner, 'create_etl_tables'),
+        patch.object(runner, 'try_acquire_lock', return_value=True),
+        patch.object(runner, 'release_lock', return_value=True),
+        patch.object(runner, 'get_write_session', return_value=session),
+        patch.object(runner, 'start_consistency_reports', return_value=[]),
+        patch.object(runner, 'finish_consistency_reports'),
     ):
-        etl_run = pipeline.run_pipeline(
+        etl_run = runner.run_pipeline(
             routines=['with_force', 'without_force'],
             triggered_by='test',
             force=True,
@@ -168,3 +242,79 @@ def test_run_pipeline_passes_force_only_when_supported(monkeypatch):
     assert called_no_force == [True]
     assert lock_conn.close.called
     assert session.close.called
+
+
+def test_run_pipeline_scoped_locking(monkeypatch):
+    engine, _, session = _make_mock_engine_and_session()
+
+    def ok_fn(sess, lattes_ids=None):
+        return Stats(found=1, succeeded=1, failed=0)
+
+    monkeypatch.setitem(
+        REGISTRY,
+        'scrape_oda',
+        replace(
+            _make_spec('scrape_oda', ok_fn, lock_scope='scraper:oda'),
+            kind=RoutineKind.SCRAPER,
+        ),
+    )
+    monkeypatch.setitem(
+        REGISTRY,
+        'write_job',
+        _make_spec('write_job', ok_fn, lock_scope='write_db'),
+    )
+
+    with (
+        patch.object(runner, 'get_write_engine', return_value=engine),
+        patch.object(runner, 'create_etl_tables'),
+        patch.object(runner, 'try_acquire_lock', return_value=True) as acq,
+        patch.object(runner, 'release_lock', return_value=True) as rel,
+        patch.object(runner, 'get_write_session', return_value=session),
+        patch.object(runner, 'start_consistency_reports', return_value=[]),
+        patch.object(runner, 'finish_consistency_reports'),
+    ):
+        runner.run_pipeline(routines=['scrape_oda'], triggered_by='cron')
+
+    assert [c.kwargs['scope'] for c in acq.call_args_list] == ['scraper:oda']
+    assert [c.kwargs['scope'] for c in rel.call_args_list] == ['scraper:oda']
+
+    with (
+        patch.object(runner, 'get_write_engine', return_value=engine),
+        patch.object(runner, 'create_etl_tables'),
+        patch.object(runner, 'try_acquire_lock', return_value=True) as acq2,
+        patch.object(runner, 'release_lock', return_value=True) as rel2,
+        patch.object(runner, 'get_write_session', return_value=session),
+        patch.object(runner, 'start_consistency_reports', return_value=[]),
+        patch.object(runner, 'finish_consistency_reports'),
+    ):
+        runner.run_pipeline(
+            routines=['scrape_oda', 'write_job'], triggered_by='cli'
+        )
+
+    assert [c.kwargs['scope'] for c in acq2.call_args_list] == [
+        'write_db',
+        'scraper:oda',
+    ]
+    assert [c.kwargs['scope'] for c in rel2.call_args_list] == [
+        'scraper:oda',
+        'write_db',
+    ]
+
+
+def test_run_pipeline_raises_already_running_on_lock_failure(monkeypatch):
+    engine, lock_conn, _ = _make_mock_engine_and_session()
+    monkeypatch.setitem(
+        REGISTRY,
+        'write_job',
+        _make_spec('write_job', lambda s, lattes_ids=None: Stats()),
+    )
+
+    with (
+        patch.object(runner, 'get_write_engine', return_value=engine),
+        patch.object(runner, 'create_etl_tables'),
+        patch.object(runner, 'try_acquire_lock', return_value=False),
+        pytest.raises(AlreadyRunningError),
+    ):
+        runner.run_pipeline(routines=['write_job'])
+
+    assert lock_conn.close.called

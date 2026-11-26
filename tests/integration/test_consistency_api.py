@@ -7,10 +7,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from simcc_etl.app import app
+from simcc_etl.api.app import app
+from simcc_etl.api.deps import get_db
 from simcc_etl.core.database import ConsistencyReport, create_etl_tables
 from simcc_etl.core.settings import Settings
-from simcc_etl.routers import get_db
 
 API_KEY = Settings().ETL_API_KEY
 HEADERS = {'X-ETL-API-Key': API_KEY}

@@ -2,14 +2,22 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from simcc_etl.pipeline import (
+from simcc_etl.core.locking import (
     AlreadyRunningError,
-    Stats,
-    get_available_routines,
-    get_default_routines,
-    register_routine,
     release_lock,
     try_acquire_lock,
+)
+from simcc_etl.core.types import (
+    RoutineCategory,
+    RoutineKind,
+    ScheduleCadence,
+    Stats,
+)
+from simcc_etl.orchestration import (
+    RoutineSpec,
+    get_profile_routines,
+    get_routine_catalog,
+    register_routine,
 )
 
 
@@ -24,16 +32,27 @@ def test_register_and_get_routines():
     def dummy_fn(session, lattes_ids=None):
         return Stats(found=1, succeeded=1, failed=0)
 
-    register_routine('dummy_routine', dummy_fn)
-    assert 'dummy_routine' in get_available_routines()
+    register_routine(
+        RoutineSpec(
+            id='dummy_routine',
+            fn=dummy_fn,
+            title='Dummy',
+            description='Dummy routine',
+            kind=RoutineKind.JOB,
+            category=RoutineCategory.PROCESSING,
+            schedule=ScheduleCadence.MANUAL,
+        )
+    )
+    ids = {item['id'] for item in get_routine_catalog()}
+    assert 'dummy_routine' in ids
 
 
 def test_default_routines_excludes_hop_seed():
-    default_routines = get_default_routines()
-    assert 'hop_seed' not in default_routines
-    assert 'soap_lattes' in default_routines
-    assert 'hop_index' in default_routines
-    assert 'publish_to_read_db' in default_routines
+    daily_routines = get_profile_routines('daily')
+    assert 'hop_seed' not in daily_routines
+    assert 'soap_lattes' in daily_routines
+    assert 'hop_index' in daily_routines
+    assert 'publish_to_read_db' in daily_routines
 
 
 def test_try_acquire_lock_mock():
