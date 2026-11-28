@@ -1,5 +1,4 @@
 import re
-from pathlib import Path
 from typing import Any
 
 import polars as pl
@@ -10,7 +9,7 @@ from simcc_etl.core.logging import get_logger
 from simcc_etl.core.settings import Settings
 from simcc_etl.core.text import normalize_text
 from simcc_etl.core.types import Stats
-from simcc_etl.scrapers.base import read_latest_snapshot
+from simcc_etl.scrapers.base import resolve_raw_file
 
 logger = get_logger('simcc_etl.jobs.reference.capes_research_lines')
 
@@ -19,15 +18,6 @@ def _clean_whitespace(value: Any) -> str:
     if value is None:
         return ''
     return re.sub(r'\s+', ' ', str(value)).strip()
-
-
-def _resolve_capes_csv(settings: Settings, filename: str) -> Path:
-    snapshot = read_latest_snapshot(settings.raw_dir, 'capes')
-    if snapshot is not None:
-        candidate = snapshot[0] / filename
-        if candidate.exists():
-            return candidate
-    return settings.seed_dir / filename
 
 
 def run(
@@ -39,7 +29,9 @@ def run(
     """Importa linhas de pesquisa dos programas a partir do CSV de seed."""
     logger.info('Starting capes_research_lines job')
     settings = settings or Settings()
-    csv_path = _resolve_capes_csv(settings, 'program_research_lines.csv')
+    csv_path = resolve_raw_file(
+        settings, 'capes_research_lines', 'program_research_lines.csv'
+    )
     if not csv_path.exists():
         logger.warning(f'Seed file not found: {csv_path}')
         return Stats(found=0, succeeded=0, failed=0)

@@ -59,3 +59,29 @@ def test_raw_snapshot_writer_validation(tmp_path):
 
     with pytest.raises(ValueError, match='manifest.json'):
         writer.write({'manifest.json': '{}'}, record_count=1)
+
+
+def test_raw_snapshot_metadata_and_resolve_raw_file(tmp_path):
+    from unittest.mock import MagicMock
+
+    from simcc_etl.scrapers.base import resolve_raw_file
+
+    settings = MagicMock()
+    settings.raw_dir = tmp_path / 'raw'
+    settings.seed_dir = tmp_path / 'seed'
+
+    assert resolve_raw_file(settings, 'capes_programs', 'programs.csv') == (
+        settings.seed_dir / 'programs.csv'
+    )
+
+    writer = RawSnapshotWriter(settings.raw_dir, 'capes_programs')
+    writer.write(
+        {'programs.csv': 'a\n1\n'},
+        record_count=1,
+        metadata={'export_date': '28/11/2026'},
+    )
+
+    path = resolve_raw_file(settings, 'capes_programs', 'programs.csv')
+    assert path.read_text() == 'a\n1\n'
+    _, manifest = read_latest_snapshot(settings.raw_dir, 'capes_programs')
+    assert manifest['metadata'] == {'export_date': '28/11/2026'}

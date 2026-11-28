@@ -22,7 +22,9 @@ PROFILES: dict[str, list[str]] = {
         'resolve_cnpq_lattes_id',
     ],
     'semiannual': [
-        'scrape_capes',
+        'scrape_capes_programs',
+        'scrape_capes_researchers',
+        'scrape_capes_research_lines',
         'import_capes_programs',
         'import_capes_ratings',
         'import_capes_researchers',

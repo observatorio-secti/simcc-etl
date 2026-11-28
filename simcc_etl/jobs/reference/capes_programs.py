@@ -1,35 +1,25 @@
-import ast
-import json
 import re
-from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-import polars as pl
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from simcc_etl.clients.sucupira import parse_programs_csv
 from simcc_etl.core.logging import get_logger
 from simcc_etl.core.settings import Settings
 from simcc_etl.core.text import normalize_text
 from simcc_etl.core.types import Stats
-from simcc_etl.scrapers.base import read_latest_snapshot
+from simcc_etl.scrapers.base import resolve_raw_file
 
 logger = get_logger('simcc_etl.jobs.reference.capes_programs')
 
-LOCATION_PARTS = 2
-
-
-def _resolve_capes_csv(settings: Settings, filename: str) -> Path:
-    snapshot = read_latest_snapshot(settings.raw_dir, 'capes')
-    if snapshot is not None:
-        candidate = snapshot[0] / filename
-        if candidate.exists():
-            return candidate
-    return settings.seed_dir / filename
+SOURCE = 'capes_programs'
+FILENAME = 'programs.csv'
 
 
 def get_institutions_mapping(session: Session) -> dict[str, str]:
+    """Mapeia nomes e siglas normalizados das parceiras para o id."""
     sql = text(
         'SELECT id::TEXT, name, acronym FROM public.institution '
         'WHERE name IS NOT NULL '
@@ -54,93 +44,98 @@ def get_institutions_mapping(session: Session) -> dict[str, str]:
     return mapping
 
 
-def _parse_courses_list(cursos_raw: Any) -> list[dict[str, Any]]:
-    if isinstance(cursos_raw, list):
-        return cursos_raw
-    raw_str = str(cursos_raw).strip()
-    if not raw_str:
-        return []
-    for parser in (ast.literal_eval, json.loads):
-        try:
-            parsed = parser(raw_str)
-            if isinstance(parsed, list):
-                return parsed
-        except Exception:
-            continue
-    logger.warning(f'Não foi possível interpretar cursos: {raw_str[:120]}')
-    return []
-
-
-def _parse_courses(cursos_raw: Any) -> tuple[bool, str, str]:
-    visible = False
-    types = []
-    modality = ''
-
-    if cursos_raw is not None:
-        for course in _parse_courses_list(cursos_raw):
-            if not isinstance(course, dict):
-                continue
-            c_norm = {normalize_text(k): v for k, v in course.items()}
-            if normalize_text(c_norm.get('situacao')) == 'em funcionamento':
-                visible = True
-            n_val = normalize_text(c_norm.get('nota', ''))
-            l_val = normalize_text(c_norm.get('nivel', ''))
-            modality = f'{n_val}|{l_val}'
-            types.append(str(c_norm.get('nivel', '') or ''))
-
-    prog_modality = (
-        'PROFISSIONAL' if 'profissional' in modality else 'ACADÊMICO'
+def get_acronyms_mapping(session: Session) -> dict[str, str]:
+    """Mapeia a sigla normalizada de cada parceira para o id."""
+    sql = text(
+        'SELECT id::TEXT, acronym FROM public.institution '
+        "WHERE acronym IS NOT NULL AND TRIM(acronym) <> ''"
     )
-    return visible, prog_modality, '/'.join(types)
+    rows = session.execute(sql).mappings().all()
+    return {normalize_text(r['acronym']): str(r['id']) for r in rows}
 
 
-def _parse_start_date(raw_start: str | None) -> date | None:
-    if not raw_start:
-        return None
-    try:
-        return datetime.strptime(raw_start, '%d/%m/%Y').date()
-    except Exception:
-        return None
+def _value(row: dict[str, Any], column: str) -> str | None:
+    value = (row.get(column) or '').strip()
+    return value or None
+
+
+def _modality(raw: str | None) -> str:
+    return (
+        'PROFISSIONAL'
+        if 'PROFISSIONAL' in (raw or '').upper()
+        else ('ACADÊMICO')
+    )
 
 
 def process_program_row(
-    pg: dict, institutions_map: dict[str, str]
+    pg: dict[str, Any],
+    acronyms_map: dict[str, str],
+    institutions_map: dict[str, str],
 ) -> tuple[dict | None, str | None]:
-    if pg.get('situacao') != 'EM FUNCIONAMENTO':
+    """Converte uma linha do CSV do Sucupira no registro do programa.
+
+    A instituição é casada pela sigla e, na falta dela, pelo nome.
+    Colunas que o CSV não traz ficam ``None`` e não sobrescrevem o banco.
+    """
+    if pg.get('Situação Programa') != 'EM FUNCIONAMENTO':
         return None, "Ignorado: Situação não é 'EM FUNCIONAMENTO'"
 
-    municipio_raw = str(pg.get('ies_municipio', ''))
-    cs = municipio_raw.split(' - ')
-    city, state = cs if len(cs) == LOCATION_PARTS else ('', '')
-
-    ies_nome = str(pg.get('ies_nome', ''))
-    institution_id = institutions_map.get(normalize_text(ies_nome))
+    institution_id = acronyms_map.get(
+        normalize_text(pg.get('Sigla IES'))
+    ) or institutions_map.get(normalize_text(pg.get('Nome IES')))
     if not institution_id:
-        return None, f'Erro: Instituição não encontrada no banco ({ies_nome})'
-
-    visible, prog_modality, prog_type = _parse_courses(pg.get('cursos'))
-    phone = ''.join(c for c in str(pg.get('ies_telefones', '')) if c.isdigit())
+        return None, (
+            f'Ignorado: instituição não parceira ({pg.get("Sigla IES")})'
+        )
 
     return {
-        'code': pg.get('codigo'),
-        'name': pg.get('nome'),
-        'name_en': pg.get('nome ingles'),
-        'basic_area': pg.get('area basica'),
-        'cooperation_project': pg.get('projetos_coop'),
-        'area': pg.get('area de avaliacao'),
-        'modality': prog_modality,
-        'type': prog_type,
+        'code': _value(pg, 'Código Programa'),
+        'name': _value(pg, 'Nome do programa'),
+        'area': _value(pg, 'Área de Avaliação'),
+        'modality': _modality(pg.get('Nome Modalidade')),
+        'type': _value(pg, 'Grau acadêmico Atual do PPG'),
         'institution_id': institution_id,
-        'state': state,
-        'city': city,
-        'visible': visible,
-        'site': pg.get('ies_url'),
-        'coordinator': pg.get('coordenador'),
-        'email': pg.get('ies_email'),
-        'start': _parse_start_date(pg.get('ies_inicio')),
-        'phone': phone,
-        'periodicity': '',
+        'state': _value(pg, 'UF do Programa'),
+        'city': _value(pg, 'Município do Programa'),
+        'visible': True,
+        'site': _value(pg, 'URL do programa'),
+        'email': _value(pg, 'E-mail do programa'),
     }, None
+
+
+def read_programs(path: Path) -> list[dict[str, Any]]:
+    """Lê as linhas do CSV de programas do Sucupira."""
+    _, rows = parse_programs_csv(path.read_bytes())
+    return rows
+
+
+_UPDATABLE_COLUMNS = (
+    'name',
+    'area',
+    'modality',
+    'type',
+    'institution_id',
+    'state',
+    'city',
+    'site',
+    'email',
+)
+UPSERT_SQL = text(
+    """
+    INSERT INTO public.graduate_program (
+        code, name, area, modality, type, institution_id, state, city,
+        visible, site, email
+    ) VALUES (
+        :code, :name, :area, :modality, :type, :institution_id, :state,
+        :city, :visible, :site, :email
+    ) ON CONFLICT (code) DO UPDATE SET
+    """
+    + ',\n'.join(
+        f'{col} = COALESCE(EXCLUDED.{col}, public.graduate_program.{col})'
+        for col in _UPDATABLE_COLUMNS
+    )
+    + ',\nvisible = EXCLUDED.visible;'
+)
 
 
 def run(
@@ -149,26 +144,26 @@ def run(
     lattes_ids: list[str] | None = None,
     settings: Settings | None = None,
 ) -> Stats:
-    """Importa programas de pós-graduação a partir de programs.csv."""
+    """Importa e atualiza programas de pós-graduação das parceiras.
+
+    Valores vindos do Sucupira substituem os do banco; colunas que o CSV não
+    traz (coordenador, telefone...) são preservadas.
+    """
     settings = settings or Settings()
-    csv_file = _resolve_capes_csv(settings, 'programs.csv')
+    csv_file = resolve_raw_file(settings, SOURCE, FILENAME)
     if not csv_file.exists():
         logger.warning(f'Arquivo {csv_file} não encontrado. Pulando.')
         return Stats(found=0, succeeded=0, failed=0)
 
-    df = pl.read_csv(csv_file)
-    df = df.rename({col: normalize_text(col) for col in df.columns})
-
+    rows = read_programs(csv_file)
+    acronyms_map = get_acronyms_mapping(session)
     institutions_map = get_institutions_mapping(session)
-    valid_programs = []
-    failed_count = 0
 
-    for row in df.to_dicts():
-        data, _ = process_program_row(row, institutions_map)
-        if data:
+    valid_programs = []
+    for row in rows:
+        data, _ = process_program_row(row, acronyms_map, institutions_map)
+        if data and data['code'] and data['name'] and data['area']:
             valid_programs.append(data)
-        else:
-            failed_count += 1
 
     if valid_programs:
         session.execute(
@@ -177,60 +172,11 @@ def run(
                 'ON public.graduate_program (code);'
             )
         )
-        query = text("""
-            INSERT INTO public.graduate_program (
-                code, name, name_en, basic_area, cooperation_project, area,
-                modality, type, institution_id, state, city, visible, site,
-                coordinator, email, "start", phone, periodicity
-            ) VALUES (
-                :code, :name, :name_en, :basic_area, :cooperation_project,
-                :area, :modality, :type, :institution_id, :state, :city,
-                :visible, :site, :coordinator, :email, :start, :phone,
-                :periodicity
-            ) ON CONFLICT (code) DO UPDATE SET
-                name = COALESCE(public.graduate_program.name,
-                                EXCLUDED.name),
-                name_en = COALESCE(public.graduate_program.name_en,
-                                   EXCLUDED.name_en),
-                basic_area = COALESCE(public.graduate_program.basic_area,
-                                      EXCLUDED.basic_area),
-                cooperation_project = COALESCE(
-                    public.graduate_program.cooperation_project,
-                    EXCLUDED.cooperation_project
-                ),
-                area = COALESCE(public.graduate_program.area,
-                                EXCLUDED.area),
-                modality = COALESCE(public.graduate_program.modality,
-                                    EXCLUDED.modality),
-                type = COALESCE(public.graduate_program.type,
-                                EXCLUDED.type),
-                institution_id = COALESCE(
-                    public.graduate_program.institution_id,
-                    EXCLUDED.institution_id
-                ),
-                state = COALESCE(public.graduate_program.state,
-                                 EXCLUDED.state),
-                city = COALESCE(public.graduate_program.city,
-                                EXCLUDED.city),
-                visible = EXCLUDED.visible,
-                site = COALESCE(public.graduate_program.site,
-                                EXCLUDED.site),
-                coordinator = COALESCE(public.graduate_program.coordinator,
-                                       EXCLUDED.coordinator),
-                email = COALESCE(public.graduate_program.email,
-                                 EXCLUDED.email),
-                "start" = COALESCE(public.graduate_program."start",
-                                   EXCLUDED."start"),
-                phone = COALESCE(public.graduate_program.phone,
-                                 EXCLUDED.phone),
-                periodicity = COALESCE(public.graduate_program.periodicity,
-                                       EXCLUDED.periodicity);
-        """)
-        session.execute(query, valid_programs)
+        session.execute(UPSERT_SQL, valid_programs)
         session.commit()
 
     return Stats(
-        found=len(df),
+        found=len(rows),
         succeeded=len(valid_programs),
-        failed=failed_count,
+        failed=len(rows) - len(valid_programs),
     )

@@ -386,12 +386,40 @@ def register_all_routines() -> None:
         ),
         # --- Semiannual ---
         RoutineSpec(
-            id='scrape_capes',
-            fn=capes_scraper.run,
-            title='Coletar dados CAPES (snapshot)',
+            id='scrape_capes_programs',
+            fn=capes_scraper.run_programs,
+            title='Coletar programas CAPES',
             description=(
-                'Valida e promove os CSVs da CAPES para snapshot bruto em '
-                'storage/raw/capes/.'
+                'Baixa o CSV de todos os programas de pós-graduação do '
+                'Sucupira para storage/raw/capes_programs/.'
+            ),
+            kind=RoutineKind.SCRAPER,
+            category=RoutineCategory.SCRAPING,
+            schedule=ScheduleCadence.SEMIANNUAL,
+            lock_scope='scraper:capes',
+            consistency_types=('capes_scraping',),
+        ),
+        RoutineSpec(
+            id='scrape_capes_researchers',
+            fn=capes_scraper.run_researchers,
+            title='Coletar docentes CAPES',
+            description=(
+                'Coleta no Sucupira legado os docentes dos programas das '
+                'instituições parceiras.'
+            ),
+            kind=RoutineKind.SCRAPER,
+            category=RoutineCategory.SCRAPING,
+            schedule=ScheduleCadence.SEMIANNUAL,
+            lock_scope='scraper:capes',
+            consistency_types=('capes_scraping',),
+        ),
+        RoutineSpec(
+            id='scrape_capes_research_lines',
+            fn=capes_scraper.run_research_lines,
+            title='Coletar linhas de pesquisa CAPES',
+            description=(
+                'Coleta no Sucupira legado as linhas de pesquisa dos '
+                'programas das instituições parceiras.'
             ),
             kind=RoutineKind.SCRAPER,
             category=RoutineCategory.SCRAPING,
@@ -471,7 +499,7 @@ def register_all_routines() -> None:
             count_probes=(
                 (
                     'graduate_program_research_lines',
-                    'SELECT COUNT(*) FROM graduate_program_research_line',
+                    'SELECT COUNT(*) FROM research_lines_programs',
                 ),
             ),
         ),

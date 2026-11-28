@@ -47,6 +47,7 @@ storage/seed/*
 !storage/seed/*.csv
 !storage/seed/labs.json
 storage/openalex/
+storage/raw/
 logs/
 .env
 

@@ -2,9 +2,11 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 from simcc_etl.jobs.reference.capes_programs import (
+    UPSERT_SQL,
     get_institutions_mapping,
     process_program_row,
 )
+from simcc_etl.jobs.reference.capes_programs import run as run_programs
 from simcc_etl.jobs.reference.capes_researchers import (
     run as run_researchers,
 )
@@ -61,77 +63,115 @@ def test_get_institutions_mapping_requires_acronym():
     )
 
 
+def _program_row(**overrides):
+    row = {
+        'Código Programa': '28001010083P5',
+        'Nome do programa': 'DIFUSÃO DO CONHECIMENTO',
+        'Área de Avaliação': 'INTERDISCIPLINAR',
+        'Nome Modalidade': 'ACADÊMICO',
+        'Grau acadêmico Atual do PPG': 'Mestrado/Doutorado',
+        'Situação Programa': 'EM FUNCIONAMENTO',
+        'E-mail do programa': 'ppg@ufba.br',
+        'URL do programa': 'https://ppg.ufba.br',
+        'Sigla IES': 'UFBA',
+        'Nome IES': 'UNIVERSIDADE FEDERAL DA BAHIA',
+        'Código da IES': '4354',
+        'Município do Programa': 'Salvador',
+        'UF do Programa': 'BA',
+    }
+    row.update(overrides)
+    return row
+
+
 def test_process_program_row_ignored_situacao():
-    row = {'situacao': 'DESATIVADO'}
-    data, err = process_program_row(row, {})
+    row = _program_row(**{'Situação Programa': 'EM PROJETO'})
+    data, err = process_program_row(row, {'ufba': 'ufba-uuid'}, {})
     assert data is None
     assert 'Ignorado' in str(err)
 
 
-def test_process_program_row_institution_not_found():
-    row = {
-        'situacao': 'EM FUNCIONAMENTO',
-        'ies_nome': 'Universidade Desconhecida',
-    }
-    data, err = process_program_row(row, {})
+def test_process_program_row_non_partner_institution():
+    row = _program_row(**{'Sigla IES': 'UFPE', 'Nome IES': 'UFPE'})
+    data, err = process_program_row(row, {'ufba': 'ufba-uuid'}, {})
     assert data is None
-    assert 'Instituição não encontrada' in str(err)
+    assert 'não parceira' in str(err)
 
 
-def test_process_program_row_valid():
-    inst_map = {'universidade do estado da bahia': 'uneb-uuid'}
-    row = {
-        'situacao': 'EM FUNCIONAMENTO',
-        'ies_nome': 'Universidade do Estado da Bahia',
-        'ies_municipio': 'Salvador - BA',
-        'codigo': '31001017001P0',
-        'nome': 'DIFUSÃO DO CONHECIMENTO',
-        'cursos': (
-            "[{'situacao': 'em funcionamento', 'nota': '5', 'nivel': 'D'}]"
-        ),
+def test_process_program_row_matches_by_acronym():
+    data, err = process_program_row(_program_row(), {'ufba': 'ufba-uuid'}, {})
+    assert err is None
+    assert data == {
+        'code': '28001010083P5',
+        'name': 'DIFUSÃO DO CONHECIMENTO',
+        'area': 'INTERDISCIPLINAR',
+        'modality': 'ACADÊMICO',
+        'type': 'Mestrado/Doutorado',
+        'institution_id': 'ufba-uuid',
+        'state': 'BA',
+        'city': 'Salvador',
+        'visible': True,
+        'site': 'https://ppg.ufba.br',
+        'email': 'ppg@ufba.br',
     }
-    data, err = process_program_row(row, inst_map)
+
+
+def test_process_program_row_falls_back_to_name_and_professional():
+    row = _program_row(**{
+        'Sigla IES': 'OUTRA',
+        'Nome Modalidade': 'PROFISSIONAL',
+        'E-mail do programa': '',
+    })
+    data, err = process_program_row(
+        row, {}, {'universidade federal da bahia': 'ufba-uuid'}
+    )
     assert err is None
     assert data is not None
-    assert data['code'] == '31001017001P0'
-    assert data['institution_id'] == 'uneb-uuid'
-    assert data['city'] == 'Salvador'
-    assert data['state'] == 'BA'
-    assert data['visible'] is True
+    assert data['institution_id'] == 'ufba-uuid'
+    assert data['modality'] == 'PROFISSIONAL'
+    assert data['email'] is None
 
 
-def test_process_program_row_courses_uppercase_and_json():
-    inst_map = {'universidade do estado da bahia': 'uneb-uuid'}
-    row = {
-        'situacao': 'EM FUNCIONAMENTO',
-        'ies_nome': 'Universidade do Estado da Bahia',
-        'ies_municipio': 'Salvador - BA',
-        'codigo': '31001017001P0',
-        'nome': 'DIFUSÃO DO CONHECIMENTO',
-        'cursos': (
-            '[{"SITUACAO": "EM FUNCIONAMENTO", "nota": "5", "nivel": "D"}]'
-        ),
-    }
-    data, err = process_program_row(row, inst_map)
-    assert err is None
-    assert data is not None
-    assert data['visible'] is True
+def test_upsert_prefers_new_values_and_keeps_missing_columns():
+    sql = str(UPSERT_SQL)
+    assert 'coordinator' not in sql, (
+        'colunas ausentes no CSV não devem ser tocadas'
+    )
+    assert (
+        'site = COALESCE(EXCLUDED.site, public.graduate_program.site)' in sql
+    )
 
 
-def test_process_program_row_courses_inactive():
-    inst_map = {'universidade do estado da bahia': 'uneb-uuid'}
-    row = {
-        'situacao': 'EM FUNCIONAMENTO',
-        'ies_nome': 'Universidade do Estado da Bahia',
-        'ies_municipio': 'Salvador - BA',
-        'codigo': '31001017001P0',
-        'nome': 'DIFUSÃO DO CONHECIMENTO',
-        'cursos': ("[{'situacao': 'DESATIVADO', 'nota': '5', 'nivel': 'D'}]"),
-    }
-    data, err = process_program_row(row, inst_map)
-    assert err is None
-    assert data is not None
-    assert data['visible'] is False
+def test_run_programs_reads_sucupira_csv(tmp_path):
+    csv_path = tmp_path / 'programs.csv'
+    header = ','.join(_program_row().keys())
+    csv_path.write_text(
+        '# Data da Exportação: 28/11/2026\n'
+        + header
+        + '\n'
+        + ','.join(_program_row().values())
+        + '\n'
+        + ','.join(_program_row(**{'Sigla IES': 'UFPE'}).values())
+        + '\n',
+        encoding='utf-8',
+    )
+    acronyms = MagicMock()
+    acronyms.mappings.return_value.all.return_value = [
+        {'id': 'ufba-uuid', 'acronym': 'UFBA'}
+    ]
+    names = MagicMock()
+    names.mappings.return_value.all.return_value = []
+    session = MagicMock()
+    session.execute.side_effect = [acronyms, names, MagicMock(), MagicMock()]
+    settings_mock = MagicMock()
+    settings_mock.seed_dir = tmp_path
+    settings_mock.raw_dir = tmp_path / 'raw'
+
+    stats = run_programs(session, settings=settings_mock)
+
+    assert (stats.found, stats.succeeded, stats.failed) == (2, 1, 1)
+    upserted = session.execute.call_args_list[-1].args[1]
+    assert [p['code'] for p in upserted] == ['28001010083P5']
+    session.commit.assert_called_once()
 
 
 def test_run_researchers_inserts_only_current_year(tmp_path):
@@ -178,6 +218,12 @@ def test_run_researchers_inserts_only_current_year(tmp_path):
     assert stats.failed == 1
 
     insert_call = session.execute.call_args_list[-1]
+    insert_sql = str(insert_call.args[0])
+    assert 'ON CONFLICT (graduate_program_id, researcher_id)' in insert_sql
+    assert all(
+        'DROP CONSTRAINT' not in str(c.args[0])
+        for c in session.execute.call_args_list
+    )
     inserted_records = insert_call.args[1]
     assert inserted_records == [
         {

@@ -67,7 +67,7 @@ def test_list_profiles_authorized():
     assert 'hop_seed' not in data['daily']
     assert 'publish_to_read_db' in data['daily']
     assert 'scrape_oda_groups' in data['monthly']
-    assert 'scrape_capes' in data['semiannual']
+    assert 'scrape_capes_programs' in data['semiannual']
     assert 'hop_seed' in data['seed']
 
 

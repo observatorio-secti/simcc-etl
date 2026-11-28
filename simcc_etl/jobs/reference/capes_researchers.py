@@ -1,5 +1,4 @@
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 import polars as pl
@@ -14,18 +13,9 @@ from simcc_etl.core.text import (
     normalize_text,
 )
 from simcc_etl.core.types import Stats
-from simcc_etl.scrapers.base import read_latest_snapshot
+from simcc_etl.scrapers.base import resolve_raw_file
 
 logger = get_logger('simcc_etl.jobs.reference.capes_researchers')
-
-
-def _resolve_capes_csv(settings: Settings, filename: str) -> Path:
-    snapshot = read_latest_snapshot(settings.raw_dir, 'capes')
-    if snapshot is not None:
-        candidate = snapshot[0] / filename
-        if candidate.exists():
-            return candidate
-    return settings.seed_dir / filename
 
 
 def run(
@@ -36,7 +26,9 @@ def run(
 ) -> Stats:
     """Vincula pesquisadores aos programas de pós-graduação."""
     settings = settings or Settings()
-    csv_file = _resolve_capes_csv(settings, 'program_researchers.csv')
+    csv_file = resolve_raw_file(
+        settings, 'capes_researchers', 'program_researchers.csv'
+    )
     if not csv_file.exists():
         logger.warning(f'Arquivo {csv_file} não encontrado. Pulando.')
         return Stats(found=0, succeeded=0, failed=0)
@@ -98,19 +90,14 @@ def run(
     succeeded = len(records_to_insert)
 
     if records_to_insert:
-        session.execute(
-            text(
-                'ALTER TABLE public.graduate_program_researcher '
-                'DROP CONSTRAINT IF EXISTS graduate_program_researcher_pkey;'
-            )
-        )
         query = text("""
             INSERT INTO public.graduate_program_researcher
                 (graduate_program_id, researcher_id, year, type_)
             VALUES
                 (:graduate_program_id, :researcher_id, :year, :type_)
-            ON CONFLICT (graduate_program_id, researcher_id, year)
+            ON CONFLICT (graduate_program_id, researcher_id)
             DO UPDATE SET
+                year = EXCLUDED.year,
                 type_ = EXCLUDED.type_;
         """)
         session.execute(query, records_to_insert)

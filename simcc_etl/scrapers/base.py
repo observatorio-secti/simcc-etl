@@ -56,6 +56,7 @@ class RawSnapshotWriter:
         *,
         source: str | None = None,
         collected_at: datetime | None = None,
+        metadata: Mapping[str, Any] | None = None,
     ) -> Path:
         """Write a raw snapshot and atomically update ``latest``.
 
@@ -65,6 +66,8 @@ class RawSnapshotWriter:
             record_count: Total number of records in the snapshot.
             source: Logical scraper source name (defaults to ``self.source``).
             collected_at: Optional UTC timestamp; defaults to now.
+            metadata: Optional extra fields stored under ``metadata`` in
+                the manifest (e.g. source reference date or year).
 
         Returns:
             Path to the created snapshot directory.
@@ -127,6 +130,8 @@ class RawSnapshotWriter:
                 'files': written_files,
                 'checksum_sha256': _compute_combined_sha256(file_hashes),
             }
+            if metadata:
+                manifest['metadata'] = dict(metadata)
             manifest_path = staging_dir / 'manifest.json'
             manifest_path.write_text(
                 json.dumps(manifest, indent=2, ensure_ascii=False) + '\n',
@@ -201,3 +206,21 @@ def read_latest_snapshot(
 
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     return snapshot_dir, manifest
+
+
+def resolve_raw_file(
+    settings: Settings,
+    source: str,
+    filename: str,
+) -> Path:
+    """Return ``filename`` from the latest snapshot of ``source``.
+
+    Falls back to ``settings.seed_dir / filename`` when there is no snapshot
+    or the snapshot does not contain the file.
+    """
+    snapshot = read_latest_snapshot(settings.raw_dir, source)
+    if snapshot is not None:
+        candidate = snapshot[0] / filename
+        if candidate.exists():
+            return candidate
+    return settings.seed_dir / filename
