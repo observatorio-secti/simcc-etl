@@ -90,17 +90,33 @@ def run(
     succeeded = len(records_to_insert)
 
     if records_to_insert:
-        query = text("""
+        # A chave da tabela varia entre bancos: PK (programa, pesquisador) ou
+        # UNIQUE (programa, pesquisador, year). Sem alvo no ON CONFLICT e com
+        # o UPDATE em seguida, o upsert funciona nos dois casos.
+        insert_sql = text("""
             INSERT INTO public.graduate_program_researcher
                 (graduate_program_id, researcher_id, year, type_)
             VALUES
                 (:graduate_program_id, :researcher_id, :year, :type_)
-            ON CONFLICT (graduate_program_id, researcher_id)
-            DO UPDATE SET
-                year = EXCLUDED.year,
-                type_ = EXCLUDED.type_;
+            ON CONFLICT DO NOTHING;
         """)
-        session.execute(query, records_to_insert)
+        update_sql = text("""
+            UPDATE public.graduate_program_researcher gpr
+            SET year = :year, type_ = :type_
+            WHERE gpr.graduate_program_id = :graduate_program_id
+              AND gpr.researcher_id = :researcher_id
+              AND (
+                  gpr.year = :year
+                  OR NOT EXISTS (
+                      SELECT 1 FROM public.graduate_program_researcher cur
+                      WHERE cur.graduate_program_id = gpr.graduate_program_id
+                        AND cur.researcher_id = gpr.researcher_id
+                        AND cur.year = :year
+                  )
+              );
+        """)
+        session.execute(insert_sql, records_to_insert)
+        session.execute(update_sql, records_to_insert)
         session.commit()
 
     return Stats(found=len(df), succeeded=succeeded, failed=failed)

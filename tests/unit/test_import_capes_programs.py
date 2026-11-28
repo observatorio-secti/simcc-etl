@@ -217,9 +217,12 @@ def test_run_researchers_inserts_only_current_year(tmp_path):
     assert stats.succeeded == 2
     assert stats.failed == 1
 
-    insert_call = session.execute.call_args_list[-1]
-    insert_sql = str(insert_call.args[0])
-    assert 'ON CONFLICT (graduate_program_id, researcher_id)' in insert_sql
+    insert_call, update_call = session.execute.call_args_list[-2:]
+    assert 'ON CONFLICT DO NOTHING' in str(insert_call.args[0])
+    assert 'UPDATE public.graduate_program_researcher' in str(
+        update_call.args[0]
+    )
+    assert update_call.args[1] == insert_call.args[1]
     assert all(
         'DROP CONSTRAINT' not in str(c.args[0])
         for c in session.execute.call_args_list
