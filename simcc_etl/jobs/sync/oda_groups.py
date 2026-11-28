@@ -28,7 +28,8 @@ def _build_record(
     inst = next(
         (i for i in institutions if i.get('tipoRelacao') == 'SEDE'), None
     ) or (institutions[0] if institutions else {})
-    oda_id = str(group.get('id', ''))
+    raw_id = group.get('id')
+    oda_id = str(raw_id).strip() if raw_id else ''
     dgp_id = group.get('dgpId') or f'ODA_{oda_id}'
     return {
         'oda_id': oda_id,
@@ -94,15 +95,16 @@ def _save_groups_to_database(
 
     upsert_group_sql = text("""
         INSERT INTO public.research_group (
-            name, institution, first_leader, first_leader_id,
+            id, name, institution, first_leader, first_leader_id,
             second_leader, second_leader_id, area, group_identifier,
             year, institution_name
         ) VALUES (
+            COALESCE(CAST(:id AS uuid), gen_random_uuid()),
             :name, :institution, :first_leader, :first_leader_id,
             :second_leader, :second_leader_id, :area, :group_identifier,
             :year, :institution_name
         )
-        ON CONFLICT (group_identifier) DO UPDATE SET
+        ON CONFLICT (id) DO UPDATE SET
             name = EXCLUDED.name,
             institution = EXCLUDED.institution,
             first_leader = EXCLUDED.first_leader,
@@ -110,6 +112,7 @@ def _save_groups_to_database(
             second_leader = EXCLUDED.second_leader,
             second_leader_id = EXCLUDED.second_leader_id,
             area = EXCLUDED.area,
+            group_identifier = EXCLUDED.group_identifier,
             year = EXCLUDED.year,
             institution_name = EXCLUDED.institution_name
         RETURNING id, group_identifier;
@@ -117,6 +120,8 @@ def _save_groups_to_database(
 
     update_by_name_inst_sql = text("""
         UPDATE public.research_group SET
+            name = :name,
+            institution = :institution,
             first_leader = :first_leader,
             first_leader_id = :first_leader_id,
             second_leader = :second_leader,
@@ -125,7 +130,12 @@ def _save_groups_to_database(
             group_identifier = :group_identifier,
             year = :year,
             institution_name = :institution_name
-        WHERE name = :name AND institution = :institution
+        WHERE id = (
+            SELECT id FROM public.research_group
+            WHERE group_identifier = :group_identifier
+               OR (name = :name AND institution = :institution)
+            LIMIT 1
+        )
         RETURNING id, group_identifier;
     """)
 
@@ -157,6 +167,7 @@ def _save_groups_to_database(
             )
 
             params = {
+                'id': rec.get('oda_id') or None,
                 'name': rec.get('name'),
                 'institution': rec.get('institution_acronym'),
                 'first_leader': first.get('name'),
