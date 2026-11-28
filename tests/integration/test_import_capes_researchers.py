@@ -1,6 +1,4 @@
-"""Integração do vínculo de docentes com as duas chaves possíveis."""
-
-from datetime import datetime, timezone
+"""Integração do vínculo de docentes com os schemas antigo e novo."""
 
 import pytest
 import sqlalchemy as sa
@@ -29,7 +27,7 @@ CREATE TABLE public.graduate_program_researcher (
         ON UPDATE CASCADE ON DELETE CASCADE,
     researcher_id uuid NOT NULL REFERENCES public.researcher (id)
         ON UPDATE CASCADE ON DELETE CASCADE,
-    year integer,
+    {year_column}
     type_ varchar,
     tag varchar,
     {key}
@@ -38,9 +36,18 @@ INSERT INTO public.researcher (name) VALUES ('Maria da Silva');
 INSERT INTO public.graduate_program (code) VALUES ('28008014002P6');
 """
 
+PAIR_PK = 'PRIMARY KEY (graduate_program_id, researcher_id)'
 
-UNIQUE_WITH_YEAR = 'UNIQUE (graduate_program_id, researcher_id, year)'
-LEGACY_PK = 'PRIMARY KEY (graduate_program_id, researcher_id)'
+# (coluna year, chave, ano do vínculo preexistente ou None)
+SCHEMAS = {
+    'antigo_unique_com_year': (
+        'year integer,',
+        'UNIQUE (graduate_program_id, researcher_id, year)',
+        2025,
+    ),
+    'antigo_pk_no_par': ('year integer,', PAIR_PK, 2025),
+    'novo_sem_year': ('', PAIR_PK, None),
+}
 
 
 @pytest.fixture(scope='module')
@@ -60,43 +67,43 @@ def _write_seed(settings: Settings, category: str) -> None:
     )
 
 
-@pytest.mark.parametrize(
-    ('key', 'keeps_previous_year'),
-    [(UNIQUE_WITH_YEAR, True), (LEGACY_PK, False)],
-)
-def test_upsert_works_with_both_table_keys(
-    pg_engine, tmp_path, key, keeps_previous_year
+def _reset_schema(conn, year_column: str, key: str) -> None:
+    conn.execute(sa.text('DROP SCHEMA public CASCADE'))
+    conn.execute(sa.text('CREATE SCHEMA public'))
+    conn.execute(sa.text(SCHEMA_SQL.format(year_column=year_column, key=key)))
+
+
+@pytest.mark.parametrize('schema', list(SCHEMAS))
+@pytest.mark.parametrize('preexisting', [True, False])
+def test_upsert_keeps_one_row_per_pair(
+    pg_engine, tmp_path, schema, preexisting
 ):
+    year_column, key, year = SCHEMAS[schema]
     settings = Settings(STORAGE_DIR=tmp_path)
-    current_year = datetime.now(timezone.utc).year
     with pg_engine.begin() as conn:
-        conn.execute(sa.text('DROP SCHEMA public CASCADE'))
-        conn.execute(sa.text('CREATE SCHEMA public'))
-        conn.execute(sa.text(SCHEMA_SQL.format(key=key)))
-        conn.execute(
-            sa.text(
-                'INSERT INTO public.graduate_program_researcher '
-                '(graduate_program_id, researcher_id, year, type_) '
-                "SELECT graduate_program_id, id, :year, 'COLABORADOR' "
-                'FROM public.graduate_program, public.researcher'
-            ),
-            {'year': current_year - 1},
-        )
+        _reset_schema(conn, year_column, key)
+        if preexisting:
+            columns = '(graduate_program_id, researcher_id, type_'
+            values = "graduate_program_id, id, 'COLABORADOR'"
+            if year is not None:
+                columns += ', year'
+                values += f', {year}'
+            conn.execute(
+                sa.text(
+                    'INSERT INTO public.graduate_program_researcher '
+                    f'{columns}) SELECT {values} '
+                    'FROM public.graduate_program, public.researcher'
+                )
+            )
 
     with Session(pg_engine) as session:
-        for category in ('COLABORADOR', 'PERMANENTE'):
+        for category in ('COLABORADOR', 'PERMANENTE', 'PERMANENTE'):
             _write_seed(settings, category)
             stats = run(session, settings=settings)
             assert (stats.succeeded, stats.failed) == (1, 0)
 
         rows = session.execute(
-            sa.text(
-                'SELECT year, type_ FROM public.graduate_program_researcher '
-                'ORDER BY year'
-            )
+            sa.text('SELECT type_ FROM public.graduate_program_researcher')
         ).all()
 
-    expected = [(current_year, 'PERMANENTE')]
-    if keeps_previous_year:
-        expected.insert(0, (current_year - 1, 'COLABORADOR'))
-    assert [tuple(r) for r in rows] == expected
+    assert [tuple(r) for r in rows] == [('PERMANENTE',)]

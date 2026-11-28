@@ -1,4 +1,3 @@
-from datetime import datetime, timezone
 from typing import Any
 
 import polars as pl
@@ -55,7 +54,6 @@ def run(
     )
     prog_map = {clean_code(p['code']): str(p['id']) for p in prog_rows}
 
-    current_year = datetime.now(timezone.utc).year
     records_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     failed = 0
 
@@ -82,7 +80,6 @@ def run(
         records_by_key[key] = {
             'graduate_program_id': pg_id,
             'researcher_id': r_id,
-            'year': current_year,
             'type_': categoria,
         }
 
@@ -90,30 +87,28 @@ def run(
     succeeded = len(records_to_insert)
 
     if records_to_insert:
-        # A chave da tabela varia entre bancos: PK (programa, pesquisador) ou
-        # UNIQUE (programa, pesquisador, year). Sem alvo no ON CONFLICT e com
-        # o UPDATE em seguida, o upsert funciona nos dois casos.
+        # Vale para o schema antigo (com year) e para o novo (PK no par):
+        # com UNIQUE (programa, pesquisador, year), uma linha sem year nunca
+        # conflita, então ON CONFLICT DO NOTHING duplicaria o vínculo.
         insert_sql = text("""
             INSERT INTO public.graduate_program_researcher
-                (graduate_program_id, researcher_id, year, type_)
-            VALUES
-                (:graduate_program_id, :researcher_id, :year, :type_)
-            ON CONFLICT DO NOTHING;
+                (graduate_program_id, researcher_id, type_)
+            SELECT
+                CAST(:graduate_program_id AS uuid),
+                CAST(:researcher_id AS uuid),
+                :type_
+            WHERE NOT EXISTS (
+                SELECT 1 FROM public.graduate_program_researcher gpr
+                WHERE gpr.graduate_program_id
+                      = CAST(:graduate_program_id AS uuid)
+                  AND gpr.researcher_id = CAST(:researcher_id AS uuid)
+            );
         """)
         update_sql = text("""
-            UPDATE public.graduate_program_researcher gpr
-            SET year = :year, type_ = :type_
-            WHERE gpr.graduate_program_id = :graduate_program_id
-              AND gpr.researcher_id = :researcher_id
-              AND (
-                  gpr.year = :year
-                  OR NOT EXISTS (
-                      SELECT 1 FROM public.graduate_program_researcher cur
-                      WHERE cur.graduate_program_id = gpr.graduate_program_id
-                        AND cur.researcher_id = gpr.researcher_id
-                        AND cur.year = :year
-                  )
-              );
+            UPDATE public.graduate_program_researcher
+            SET type_ = :type_
+            WHERE graduate_program_id = CAST(:graduate_program_id AS uuid)
+              AND researcher_id = CAST(:researcher_id AS uuid);
         """)
         session.execute(insert_sql, records_to_insert)
         session.execute(update_sql, records_to_insert)

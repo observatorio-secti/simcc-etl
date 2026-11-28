@@ -1,4 +1,3 @@
-from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 from simcc_etl.jobs.reference.capes_programs import (
@@ -174,7 +173,7 @@ def test_run_programs_reads_sucupira_csv(tmp_path):
     session.commit.assert_called_once()
 
 
-def test_run_researchers_inserts_only_current_year(tmp_path):
+def test_run_researchers_upserts_by_pair(tmp_path):
     csv_path = tmp_path / 'program_researchers.csv'
     csv_path.write_text(
         'nome,id do programa,categoria\n'
@@ -212,13 +211,13 @@ def test_run_researchers_inserts_only_current_year(tmp_path):
     ):
         stats = run_researchers(session)
 
-    expected_year = datetime.now(timezone.utc).year
     assert stats.found == 4
     assert stats.succeeded == 2
     assert stats.failed == 1
 
     insert_call, update_call = session.execute.call_args_list[-2:]
-    assert 'ON CONFLICT DO NOTHING' in str(insert_call.args[0])
+    assert 'WHERE NOT EXISTS' in str(insert_call.args[0])
+    assert 'year' not in str(insert_call.args[0])
     assert 'UPDATE public.graduate_program_researcher' in str(
         update_call.args[0]
     )
@@ -232,13 +231,11 @@ def test_run_researchers_inserts_only_current_year(tmp_path):
         {
             'graduate_program_id': 'pg-1',
             'researcher_id': 'res-1',
-            'year': expected_year,
             'type_': 'PERMANENTE',
         },
         {
             'graduate_program_id': 'pg-1',
             'researcher_id': 'res-2',
-            'year': expected_year,
             'type_': 'COLABORADOR',
         },
     ]
