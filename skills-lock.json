@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "scrape": {
+      "source": "zytedata/skills",
+      "sourceType": "github",
+      "skillPath": "skills/scrape/SKILL.md",
+      "computedHash": "55701eb8950171b791e50cd8c4adc82ac209d964f015145d569235de9e4fcbd6"
+    }
+  }
+}
