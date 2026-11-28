@@ -7,14 +7,17 @@ from sqlalchemy.orm import Session
 
 from simcc_etl.core.database import (
     EtlRun,
-    create_etl_tables,
+    get_etl_engine,
+    get_etl_session,
     get_write_engine,
     get_write_session,
+    init_etl_db,
 )
 from simcc_etl.core.locking import (
     AlreadyRunningError,
+    LockHandle,
     release_lock,
-    resolve_lock_id,
+    resolve_lock_name,
     try_acquire_lock,
 )
 from simcc_etl.core.logging import (
@@ -50,25 +53,29 @@ def _resolve_lock_scopes(target_routines: list[str]) -> list[str]:
     return ['write_db', *scraper_locks]
 
 
-def _acquire_locks(lock_conn, lock_scopes: list[str], run_id_str: str) -> None:
-    acquired: list[str] = []
+def _acquire_locks(
+    lock_scopes: list[str], run_id_str: str
+) -> list[LockHandle]:
+    acquired: list[LockHandle] = []
     for scope in lock_scopes:
-        resolve_lock_id(scope)
-        if not try_acquire_lock(lock_conn, scope=scope):
-            for prev_scope in reversed(acquired):
-                release_lock(lock_conn, scope=prev_scope)
+        resolve_lock_name(scope)
+        handle = try_acquire_lock(scope=scope)
+        if handle is None:
+            for prev in reversed(acquired):
+                release_lock(prev)
             logger.warning(
                 'Falha ao adquirir lock: outro ETL já está em execução.',
                 run_id=run_id_str,
                 lock_scope=scope,
             )
             raise AlreadyRunningError('Outro ETL já está em execução.')
-        acquired.append(scope)
+        acquired.append(handle)
+    return acquired
 
 
-def _release_locks(lock_conn, lock_scopes: list[str]) -> None:
-    for scope in reversed(lock_scopes):
-        release_lock(lock_conn, scope=scope)
+def _release_locks(handles: list[LockHandle]) -> None:
+    for handle in reversed(handles):
+        release_lock(handle)
 
 
 def run_pipeline(  # noqa: PLR0913, PLR0917
@@ -79,7 +86,11 @@ def run_pipeline(  # noqa: PLR0913, PLR0917
     force: bool = False,
     profile: str | None = None,
 ) -> EtlRun:
-    """Executa a sequência de rotinas com advisory lock e histórico."""
+    """Executa a sequência de rotinas com lock de execução e histórico.
+
+    O histórico (etl_runs, consistency_reports) vai para o banco próprio do
+    ETL; as rotinas recebem uma sessão de dados do write_db.
+    """
     if routines is not None and profile is not None:
         raise ValueError('Informe routines ou profile, não ambos.')
 
@@ -90,23 +101,19 @@ def run_pipeline(  # noqa: PLR0913, PLR0917
     else:
         target_routines = get_profile_routines('daily')
 
-    engine = get_write_engine()
-    create_etl_tables(engine)
+    etl_engine = get_etl_engine()
+    init_etl_db(etl_engine)
+    data_engine = get_write_engine()
 
     effective_run_id = run_id or uuid4()
     run_id_str = str(effective_run_id)
     run_id_ctx.set(run_id_str)
 
     lock_scopes = _resolve_lock_scopes(target_routines)
-    lock_conn = engine.connect() if lock_scopes else None
-    if lock_conn is not None:
-        try:
-            _acquire_locks(lock_conn, lock_scopes, run_id_str)
-        except Exception:
-            lock_conn.close()
-            raise
+    lock_handles = _acquire_locks(lock_scopes, run_id_str)
 
-    session: Session = get_write_session(engine)
+    session: Session = get_etl_session(etl_engine)
+    data_session: Session = get_write_session(data_engine)
     etl_run = EtlRun(
         id=effective_run_id,
         status='RUNNING',
@@ -161,7 +168,7 @@ def run_pipeline(  # noqa: PLR0913, PLR0917
                 lattes_ids=lattes_ids,
             )
             consistency_ids = start_consistency_reports(
-                engine, consistency_meta
+                etl_engine, data_engine, consistency_meta
             )
 
             try:
@@ -170,7 +177,7 @@ def run_pipeline(  # noqa: PLR0913, PLR0917
                 }
                 if force and 'force' in inspect.signature(spec.fn).parameters:
                     routine_kwargs['force'] = True
-                stats = spec.fn(session, **routine_kwargs)
+                stats = spec.fn(data_session, **routine_kwargs)
                 duration_ms = int((time.perf_counter() - step_start) * 1000)
 
                 etl_run.steps = {
@@ -187,7 +194,7 @@ def run_pipeline(  # noqa: PLR0913, PLR0917
             except Exception as e:
                 duration_ms = int((time.perf_counter() - step_start) * 1000)
                 is_non_blocking = not spec.blocking
-                session.rollback()
+                data_session.rollback()
                 step_payload: dict[str, object] = {
                     'status': 'FAILED',
                     'duration_ms': duration_ms,
@@ -201,7 +208,8 @@ def run_pipeline(  # noqa: PLR0913, PLR0917
                 }
                 session.commit()
                 finish_consistency_reports(
-                    engine,
+                    etl_engine,
+                    data_engine,
                     consistency_ids,
                     consistency_meta,
                     RoutineOutcome(duration_ms=duration_ms, error=str(e)),
@@ -228,7 +236,8 @@ def run_pipeline(  # noqa: PLR0913, PLR0917
                 break
             else:
                 finish_consistency_reports(
-                    engine,
+                    etl_engine,
+                    data_engine,
                     consistency_ids,
                     consistency_meta,
                     RoutineOutcome(stats=stats, duration_ms=duration_ms),
@@ -254,11 +263,8 @@ def run_pipeline(  # noqa: PLR0913, PLR0917
 
     finally:
         session.close()
-        if lock_conn is not None:
-            try:
-                _release_locks(lock_conn, lock_scopes)
-            finally:
-                lock_conn.close()
+        data_session.close()
+        _release_locks(lock_handles)
 
     logger.info(
         f'Pipeline finalizado com status: {etl_run.status}',

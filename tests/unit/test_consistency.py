@@ -9,7 +9,7 @@ from simcc_etl.core.database import (
     Base,
     ConsistencyReport,
     EtlRun,
-    create_etl_tables,
+    init_etl_db,
 )
 from simcc_etl.core.types import (
     RoutineCategory,
@@ -39,7 +39,7 @@ from simcc_etl.orchestration.registry import (
 
 def _make_memory_engine():
     engine = create_engine('sqlite:///:memory:', future=True)
-    create_etl_tables(engine)
+    init_etl_db(engine)
     return engine
 
 
@@ -48,7 +48,6 @@ def test_consistency_types_for_routine_granularity():
     assert consistency_types_for_routine('calculate_production_index') == (
         'indprod_researchers',
         'indprod_graduate_programs',
-        'indprod_research_groups',
     )
     assert consistency_types_for_routine(
         'calculate_graduate_program_indprod'
@@ -223,9 +222,15 @@ def test_run_pipeline_records_granular_and_partial_reports(monkeypatch):
 
     with (
         patch.object(runner, 'get_write_engine', return_value=engine),
+        patch.object(runner, 'get_etl_engine', return_value=engine),
         patch.object(
             runner,
             'get_write_session',
+            side_effect=lambda eng=None: sm(),
+        ),
+        patch.object(
+            runner,
+            'get_etl_session',
             side_effect=lambda eng=None: sm(),
         ),
         patch.object(runner, 'try_acquire_lock', return_value=True),
@@ -251,18 +256,17 @@ def test_run_pipeline_records_granular_and_partial_reports(monkeypatch):
             select(ConsistencyReport).order_by(ConsistencyReport.started_at)
         ).all()
 
-    assert len(reports) == 7
+    assert len(reports) == 5
     full_run_reports = [r for r in reports if r.etl_run_id == etl_run.id]
     assert {r.type for r in full_run_reports} == {
         'indprod_researchers',
         'indprod_graduate_programs',
-        'indprod_research_groups',
     }
     assert all(r.status == STATUS_COMPLETED for r in full_run_reports)
     assert all(r.coverage == COVERAGE_FULL for r in full_run_reports)
 
     partial_reports = [r for r in reports if r.origin == 'api']
-    assert len(partial_reports) == 3
+    assert len(partial_reports) == 2
     assert all(r.status == STATUS_PARTIAL for r in partial_reports)
     assert all(r.coverage == COVERAGE_PARTIAL for r in partial_reports)
 

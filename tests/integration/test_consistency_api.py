@@ -9,7 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 from simcc_etl.api.app import app
 from simcc_etl.api.deps import get_db
-from simcc_etl.core.database import ConsistencyReport, create_etl_tables
+from simcc_etl.core.database import ConsistencyReport, init_etl_db
 from simcc_etl.core.settings import Settings
 
 API_KEY = Settings().ETL_API_KEY
@@ -24,7 +24,7 @@ def client():
         poolclass=StaticPool,
         future=True,
     )
-    create_etl_tables(engine)
+    init_etl_db(engine)
     sm = sessionmaker(engine, expire_on_commit=False)
 
     def _override_get_db():

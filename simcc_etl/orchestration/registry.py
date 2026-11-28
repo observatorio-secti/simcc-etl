@@ -246,7 +246,7 @@ def register_all_routines() -> None:
             title='Calcular índices de produção',
             description=(
                 'Executa o cálculo completo dos índices de produção para '
-                'pesquisadores, programas e grupos.'
+                'pesquisadores e programas.'
             ),
             kind=RoutineKind.JOB,
             category=RoutineCategory.INDICATORS,
@@ -254,7 +254,6 @@ def register_all_routines() -> None:
             consistency_types=(
                 'indprod_researchers',
                 'indprod_graduate_programs',
-                'indprod_research_groups',
             ),
         ),
         RoutineSpec(
@@ -552,24 +551,6 @@ def register_all_routines() -> None:
                 (
                     'graduate_program_ind_prod',
                     'SELECT COUNT(*) FROM graduate_program_ind_prod',
-                ),
-            ),
-        ),
-        RoutineSpec(
-            id='calculate_research_group_indprod',
-            fn=production_index.run_research_group_indprod,
-            title='Índice de produção (grupos)',
-            description=(
-                'Calcula o indicador de produção dos grupos de pesquisa.'
-            ),
-            kind=RoutineKind.JOB,
-            category=RoutineCategory.INDICATORS,
-            schedule=ScheduleCadence.MANUAL,
-            consistency_types=('indprod_research_groups',),
-            count_probes=(
-                (
-                    'research_group_ind_prod',
-                    'SELECT COUNT(*) FROM research_group_ind_prod',
                 ),
             ),
         ),

@@ -9,7 +9,11 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from simcc_etl.core.database import ConsistencyReport, get_write_session
+from simcc_etl.core.database import (
+    ConsistencyReport,
+    get_etl_session,
+    get_write_session,
+)
 from simcc_etl.core.logging import get_logger
 from simcc_etl.core.settings import Settings
 from simcc_etl.core.types import Stats
@@ -132,11 +136,6 @@ CONSISTENCY_CATALOG: dict[str, ConsistencyTypeMeta] = {
     'indprod_graduate_programs': ConsistencyTypeMeta(
         type='indprod_graduate_programs',
         label='Índice de Produção - Pós-Graduação',
-        category='indicators',
-    ),
-    'indprod_research_groups': ConsistencyTypeMeta(
-        type='indprod_research_groups',
-        label='Índice de Produção - Grupos de Pesquisa',
         category='indicators',
     ),
     'classify_researchers': ConsistencyTypeMeta(
@@ -374,18 +373,22 @@ class RoutineExecutionMeta:
 
 
 def start_consistency_reports(
-    engine: Engine, meta: RoutineExecutionMeta
+    etl_engine: Engine, data_engine: Engine, meta: RoutineExecutionMeta
 ) -> list[str]:
-    """Creates IN_PROGRESS consistency records before a routine executes."""
+    """Creates IN_PROGRESS consistency records before a routine executes.
+
+    Snapshots are counted on the data DB; reports go to the ETL's own DB.
+    """
     report_types = consistency_types_for_routine(meta.routine_name)
     report_ids: list[str] = []
     coverage = COVERAGE_PARTIAL if meta.lattes_ids else COVERAGE_FULL
 
-    session = get_write_session(engine)
+    session = get_etl_session(etl_engine)
+    data_session = get_write_session(data_engine)
     try:
         for report_type in report_types:
             before = capture_snapshot(
-                session,
+                data_session,
                 report_type,
                 lattes_ids=meta.lattes_ids,
                 settings=meta.settings,
@@ -414,6 +417,7 @@ def start_consistency_reports(
         return []
     finally:
         session.close()
+        data_session.close()
 
     return report_ids
 
@@ -428,7 +432,8 @@ class RoutineOutcome:
 
 
 def finish_consistency_reports(
-    engine: Engine,
+    etl_engine: Engine,
+    data_engine: Engine,
     report_ids: list[str],
     meta: RoutineExecutionMeta,
     outcome: RoutineOutcome,
@@ -437,7 +442,8 @@ def finish_consistency_reports(
     if not report_ids:
         return
 
-    session = get_write_session(engine)
+    session = get_etl_session(etl_engine)
+    data_session = get_write_session(data_engine)
     try:
         reports = session.scalars(
             select(ConsistencyReport).where(
@@ -447,7 +453,7 @@ def finish_consistency_reports(
         now = datetime.now(timezone.utc)
         for report in reports:
             after = capture_snapshot(
-                session,
+                data_session,
                 report.type,
                 lattes_ids=meta.lattes_ids,
                 settings=meta.settings,
@@ -498,6 +504,7 @@ def finish_consistency_reports(
         )
     finally:
         session.close()
+        data_session.close()
 
 
 def _compute_health(

@@ -49,6 +49,7 @@ storage/seed/*
 storage/openalex/
 storage/raw/
 logs/
+data/
 .env
 
 # IDEs

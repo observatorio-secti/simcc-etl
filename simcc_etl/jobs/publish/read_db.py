@@ -35,6 +35,9 @@ logger = get_logger('simcc_etl.jobs.publish.read_db')
 
 STAGING_SCHEMA = 'simcc_publish_staging'
 
+# etl_runs, consistency_reports e alembic_version_etl ficavam no Postgres
+# antes de o ETL ter banco próprio (SQLite). Ficam aqui até as tabelas
+# antigas serem removidas dos dois bancos (ver deploy/cron/README.md).
 EXCLUDED_TABLES = {
     'alembic_version',
     'alembic_version_etl',

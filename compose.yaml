@@ -6,6 +6,9 @@ services:
     environment:
       STORAGE_DIR: /app/storage
       LOG_DIR: /app/logs
+      # Banco próprio do ETL (SQLite) e arquivos de lock. Precisa persistir:
+      # é o histórico de execuções e consistência.
+      DATA_DIR: /app/data
       HOP_SERVER_URL: ${HOP_SERVER_URL:-http://hop:8080}
       HOP_SERVER_USER: ${HOP_SERVER_USER:-cluster}
       HOP_SERVER_PASSWORD: ${HOP_SERVER_PASSWORD:-cluster}
@@ -14,6 +17,7 @@ services:
       - ./storage/seed:/app/storage/seed:ro
       - hop_input:/app/storage/xml/hop_input
       - etl_logs:/app/logs
+      - etl_data:/app/data
     ports:
       - "127.0.0.1:${ETL_PORT:-8001}:8000"
     depends_on:
@@ -72,3 +76,5 @@ volumes:
     name: simcc_hop_input
   etl_logs:
     name: simcc_etl_logs
+  etl_data:
+    name: simcc_etl_data

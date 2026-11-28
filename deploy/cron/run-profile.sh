@@ -22,6 +22,15 @@ cd "$REPO_DIR"
 
 mkdir -p logs
 
+# Por padrão roda dentro do container `etl`, para usar o mesmo banco do ETL
+# (SQLite em /app/data), os mesmos locks e o mesmo storage que a API.
+# SIMCC_ETL_LOCAL=1 roda no host (desenvolvimento); nesse caso o histórico e
+# os locks ficam em ./data e não são vistos pela API em container.
+if [[ "${SIMCC_ETL_LOCAL:-0}" != "1" ]]; then
+    exec docker compose exec -T etl \
+        simcc-etl run --profile "$PROFILE" --triggered-by cron
+fi
+
 if [[ -f .env ]]; then
     set -a
     # shellcheck disable=SC1091

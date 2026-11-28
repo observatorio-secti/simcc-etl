@@ -18,6 +18,11 @@ class Settings(BaseSettings):
         'postgresql+psycopg://postgres:postgres@localhost:5432/simcc'
     )
 
+    # Banco próprio do ETL (estado de execuções e consistência). Se vazio,
+    # usa SQLite em DATA_DIR/simcc_etl.db. O Postgres do SIMCC só recebe
+    # dados; o ETL não cria nem altera tabelas nele.
+    ETL_DATABASE_URL: str | None = None
+
     # Redis URL
     REDIS_URL: str = 'redis://localhost:6379/0'
 
@@ -44,6 +49,17 @@ class Settings(BaseSettings):
     # Paths
     STORAGE_DIR: Path = Path('storage')
     LOG_DIR: Path = Path('logs')
+    DATA_DIR: Path = Path('data')
+
+    @property
+    def etl_database_url(self) -> str:
+        if self.ETL_DATABASE_URL:
+            return self.ETL_DATABASE_URL
+        return f'sqlite:///{self.DATA_DIR / "simcc_etl.db"}'
+
+    @property
+    def locks_dir(self) -> Path:
+        return self.DATA_DIR / 'locks'
 
     # External APIs
     ALTERNATIVE_CNPQ_SERVICE: bool = True

@@ -4,12 +4,13 @@ from typing import Annotated
 from fastapi import Depends, Header, HTTPException, status
 from sqlalchemy.orm import Session
 
-from simcc_etl.core.database import get_write_session
+from simcc_etl.core.database import get_etl_session
 from simcc_etl.core.settings import Settings
 
 
 def get_db() -> Generator[Session, None, None]:
-    session = get_write_session()
+    """Sessão do banco próprio do ETL (etl_runs, consistency_reports)."""
+    session = get_etl_session()
     try:
         yield session
     finally:

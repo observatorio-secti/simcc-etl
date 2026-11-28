@@ -5,7 +5,6 @@ from simcc_etl.jobs.metrics.production_index import (
     fetch_patents,
     run_all,
     run_graduate_program_indprod,
-    run_research_group_indprod,
     run_researcher_indprod,
 )
 
@@ -64,18 +63,6 @@ def test_run_graduate_program_indprod_empty():
     session.execute.return_value = mock_res
 
     stats = run_graduate_program_indprod(session)
-    assert stats.found == 0
-    assert stats.succeeded == 0
-    assert stats.failed == 0
-
-
-def test_run_research_group_indprod_empty():
-    session = MagicMock()
-    mock_res = MagicMock()
-    mock_res.mappings.return_value.all.return_value = []
-    session.execute.return_value = mock_res
-
-    stats = run_research_group_indprod(session)
     assert stats.found == 0
     assert stats.succeeded == 0
     assert stats.failed == 0

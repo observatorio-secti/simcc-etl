@@ -10,7 +10,7 @@ from simcc_etl.api.routers import (
     dashboard_router,
     etl_router,
 )
-from simcc_etl.core.database import create_etl_tables
+from simcc_etl.core.database import init_etl_db
 from simcc_etl.core.logging import configure_logging
 from simcc_etl.orchestration.registry import register_all_routines
 
@@ -20,10 +20,7 @@ async def lifespan(app: FastAPI):
     os.umask(0o022)
     register_all_routines()
     configure_logging()
-    try:
-        create_etl_tables()
-    except Exception:
-        pass
+    init_etl_db()
     yield
 
 

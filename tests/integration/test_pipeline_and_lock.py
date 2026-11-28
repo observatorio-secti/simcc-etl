@@ -1,5 +1,3 @@
-from unittest.mock import MagicMock
-
 import pytest
 
 from simcc_etl.core.locking import (
@@ -55,21 +53,13 @@ def test_default_routines_excludes_hop_seed():
     assert 'publish_to_read_db' in daily_routines
 
 
-def test_try_acquire_lock_mock():
-    mock_conn = MagicMock()
-    mock_conn.execute.return_value.scalar.return_value = True
+def test_try_acquire_and_release_lock(tmp_path):
+    handle = try_acquire_lock(locks_dir=tmp_path)
+    assert handle is not None
+    assert try_acquire_lock(locks_dir=tmp_path) is None
 
-    assert try_acquire_lock(mock_conn) is True
-
-    mock_conn.execute.return_value.scalar.return_value = False
-    assert try_acquire_lock(mock_conn) is False
-
-
-def test_release_lock_mock():
-    mock_conn = MagicMock()
-    mock_conn.execute.return_value.scalar.return_value = True
-
-    assert release_lock(mock_conn) is True
+    release_lock(handle)
+    assert try_acquire_lock(locks_dir=tmp_path) is not None
 
 
 def test_already_running_error():

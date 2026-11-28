@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from simcc_etl.api.deps import DbSession, verify_api_key
-from simcc_etl.core.database import ConsistencyReport
+from simcc_etl.core.database import ConsistencyReport, get_write_session
 from simcc_etl.orchestration.consistency import (
     COVERAGE_FULL,
     COVERAGE_NA,
@@ -261,7 +261,9 @@ def create_consistency_report(
     before_data = dict(payload.before)
     after_data = dict(payload.after) if payload.after is not None else None
     if payload.capture_db_snapshot:
-        snap = capture_snapshot(session, payload.type)
+        # Contagens vêm do write_db; o registro vai para o banco do ETL.
+        with get_write_session() as data_session:
+            snap = capture_snapshot(data_session, payload.type)
         if not before_data:
             before_data = snap
         if after_data is None and payload.status != STATUS_IN_PROGRESS:

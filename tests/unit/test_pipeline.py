@@ -1,4 +1,5 @@
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -21,6 +22,10 @@ from simcc_etl.orchestration import (
     register_all_routines,
     runner,
 )
+
+
+def _fake_handle(scope='write_db'):
+    return SimpleNamespace(scope=scope)
 
 
 def _make_mock_engine_and_session():
@@ -85,7 +90,7 @@ def test_routine_catalog_covers_registered_routines():
 
 
 def test_run_pipeline_continues_when_non_blocking_routine_fails(monkeypatch):
-    engine, lock_conn, session = _make_mock_engine_and_session()
+    engine, _, session = _make_mock_engine_and_session()
     executed: list[str] = []
 
     def failing_oda(sess, lattes_ids=None):
@@ -109,10 +114,12 @@ def test_run_pipeline_continues_when_non_blocking_routine_fails(monkeypatch):
 
     with (
         patch.object(runner, 'get_write_engine', return_value=engine),
-        patch.object(runner, 'create_etl_tables'),
-        patch.object(runner, 'try_acquire_lock', return_value=True),
+        patch.object(runner, 'init_etl_db'),
+        patch.object(runner, 'get_etl_engine', return_value=engine),
+        patch.object(runner, 'try_acquire_lock', side_effect=_fake_handle),
         patch.object(runner, 'release_lock', return_value=True) as rel_mock,
         patch.object(runner, 'get_write_session', return_value=session),
+        patch.object(runner, 'get_etl_session', return_value=session),
         patch.object(runner, 'start_consistency_reports', return_value=[]),
         patch.object(runner, 'finish_consistency_reports'),
         patch.object(runner, 'logger') as logger_mock,
@@ -140,7 +147,7 @@ def test_run_pipeline_continues_when_non_blocking_routine_fails(monkeypatch):
 
     assert session.rollback.called
     assert rel_mock.called
-    assert lock_conn.close.called
+    assert session.close.called
     assert session.close.called
     assert not logger_mock.error.called
     assert any(
@@ -150,7 +157,7 @@ def test_run_pipeline_continues_when_non_blocking_routine_fails(monkeypatch):
 
 
 def test_run_pipeline_stops_when_blocking_routine_fails(monkeypatch):
-    engine, lock_conn, session = _make_mock_engine_and_session()
+    engine, _, session = _make_mock_engine_and_session()
     executed: list[str] = []
 
     def failing_blocking(sess, lattes_ids=None):
@@ -174,10 +181,12 @@ def test_run_pipeline_stops_when_blocking_routine_fails(monkeypatch):
 
     with (
         patch.object(runner, 'get_write_engine', return_value=engine),
-        patch.object(runner, 'create_etl_tables'),
-        patch.object(runner, 'try_acquire_lock', return_value=True),
+        patch.object(runner, 'init_etl_db'),
+        patch.object(runner, 'get_etl_engine', return_value=engine),
+        patch.object(runner, 'try_acquire_lock', side_effect=_fake_handle),
         patch.object(runner, 'release_lock', return_value=True) as rel_mock,
         patch.object(runner, 'get_write_session', return_value=session),
+        patch.object(runner, 'get_etl_session', return_value=session),
         patch.object(runner, 'start_consistency_reports', return_value=[]),
         patch.object(runner, 'finish_consistency_reports'),
         pytest.raises(RuntimeError, match='erro crítico'),
@@ -190,7 +199,7 @@ def test_run_pipeline_stops_when_blocking_routine_fails(monkeypatch):
     assert executed == ['blocking_step']
     assert session.rollback.called
     assert rel_mock.called
-    assert lock_conn.close.called
+    assert session.close.called
     assert session.close.called
 
     added_run = session.add.call_args.args[0]
@@ -201,7 +210,7 @@ def test_run_pipeline_stops_when_blocking_routine_fails(monkeypatch):
 
 
 def test_run_pipeline_passes_force_only_when_supported(monkeypatch):
-    engine, lock_conn, session = _make_mock_engine_and_session()
+    engine, _, session = _make_mock_engine_and_session()
     received_force: list[bool] = []
     called_no_force: list[bool] = []
 
@@ -224,10 +233,12 @@ def test_run_pipeline_passes_force_only_when_supported(monkeypatch):
 
     with (
         patch.object(runner, 'get_write_engine', return_value=engine),
-        patch.object(runner, 'create_etl_tables'),
-        patch.object(runner, 'try_acquire_lock', return_value=True),
+        patch.object(runner, 'init_etl_db'),
+        patch.object(runner, 'get_etl_engine', return_value=engine),
+        patch.object(runner, 'try_acquire_lock', side_effect=_fake_handle),
         patch.object(runner, 'release_lock', return_value=True),
         patch.object(runner, 'get_write_session', return_value=session),
+        patch.object(runner, 'get_etl_session', return_value=session),
         patch.object(runner, 'start_consistency_reports', return_value=[]),
         patch.object(runner, 'finish_consistency_reports'),
     ):
@@ -240,7 +251,7 @@ def test_run_pipeline_passes_force_only_when_supported(monkeypatch):
     assert etl_run.status == 'SUCCEEDED'
     assert received_force == [True]
     assert called_no_force == [True]
-    assert lock_conn.close.called
+    assert session.close.called
     assert session.close.called
 
 
@@ -266,24 +277,32 @@ def test_run_pipeline_scoped_locking(monkeypatch):
 
     with (
         patch.object(runner, 'get_write_engine', return_value=engine),
-        patch.object(runner, 'create_etl_tables'),
-        patch.object(runner, 'try_acquire_lock', return_value=True) as acq,
+        patch.object(runner, 'init_etl_db'),
+        patch.object(runner, 'get_etl_engine', return_value=engine),
+        patch.object(
+            runner, 'try_acquire_lock', side_effect=_fake_handle
+        ) as acq,
         patch.object(runner, 'release_lock', return_value=True) as rel,
         patch.object(runner, 'get_write_session', return_value=session),
+        patch.object(runner, 'get_etl_session', return_value=session),
         patch.object(runner, 'start_consistency_reports', return_value=[]),
         patch.object(runner, 'finish_consistency_reports'),
     ):
         runner.run_pipeline(routines=['scrape_oda'], triggered_by='cron')
 
     assert [c.kwargs['scope'] for c in acq.call_args_list] == ['scraper:oda']
-    assert [c.kwargs['scope'] for c in rel.call_args_list] == ['scraper:oda']
+    assert [c.args[0].scope for c in rel.call_args_list] == ['scraper:oda']
 
     with (
         patch.object(runner, 'get_write_engine', return_value=engine),
-        patch.object(runner, 'create_etl_tables'),
-        patch.object(runner, 'try_acquire_lock', return_value=True) as acq2,
+        patch.object(runner, 'init_etl_db'),
+        patch.object(runner, 'get_etl_engine', return_value=engine),
+        patch.object(
+            runner, 'try_acquire_lock', side_effect=_fake_handle
+        ) as acq2,
         patch.object(runner, 'release_lock', return_value=True) as rel2,
         patch.object(runner, 'get_write_session', return_value=session),
+        patch.object(runner, 'get_etl_session', return_value=session),
         patch.object(runner, 'start_consistency_reports', return_value=[]),
         patch.object(runner, 'finish_consistency_reports'),
     ):
@@ -295,14 +314,14 @@ def test_run_pipeline_scoped_locking(monkeypatch):
         'write_db',
         'scraper:oda',
     ]
-    assert [c.kwargs['scope'] for c in rel2.call_args_list] == [
+    assert [c.args[0].scope for c in rel2.call_args_list] == [
         'scraper:oda',
         'write_db',
     ]
 
 
 def test_run_pipeline_raises_already_running_on_lock_failure(monkeypatch):
-    engine, lock_conn, _ = _make_mock_engine_and_session()
+    engine, _, _ = _make_mock_engine_and_session()
     monkeypatch.setitem(
         REGISTRY,
         'write_job',
@@ -311,10 +330,9 @@ def test_run_pipeline_raises_already_running_on_lock_failure(monkeypatch):
 
     with (
         patch.object(runner, 'get_write_engine', return_value=engine),
-        patch.object(runner, 'create_etl_tables'),
-        patch.object(runner, 'try_acquire_lock', return_value=False),
+        patch.object(runner, 'init_etl_db'),
+        patch.object(runner, 'get_etl_engine', return_value=engine),
+        patch.object(runner, 'try_acquire_lock', return_value=None),
         pytest.raises(AlreadyRunningError),
     ):
         runner.run_pipeline(routines=['write_job'])
-
-    assert lock_conn.close.called

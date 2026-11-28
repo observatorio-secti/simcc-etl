@@ -1,61 +1,74 @@
-from unittest.mock import MagicMock
+import subprocess
+import sys
 
 import pytest
 
 from simcc_etl.core.locking import (
-    WRITE_DB_LOCK_ID,
     AlreadyRunningError,
     release_lock,
-    resolve_lock_id,
+    resolve_lock_name,
     try_acquire_lock,
 )
 
 
-def test_resolve_lock_id_scopes():
-    assert resolve_lock_id('write_db') == WRITE_DB_LOCK_ID
-    assert resolve_lock_id('write_db') == 9001001
-    assert resolve_lock_id('none') is None
-
-    oda_id = resolve_lock_id('scraper:oda')
-    capes_id = resolve_lock_id('scraper:capes')
-    assert isinstance(oda_id, int)
-    assert isinstance(capes_id, int)
-    assert 9100000 <= oda_id <= 9199999
-    assert 9100000 <= capes_id <= 9199999
-    assert oda_id == resolve_lock_id('scraper:oda')
-    assert oda_id != capes_id
+def test_resolve_lock_name_scopes():
+    assert resolve_lock_name('write_db') == 'write_db'
+    assert resolve_lock_name('none') is None
+    assert resolve_lock_name('scraper:oda') == 'scraper-oda'
+    assert resolve_lock_name('scraper:../x y') == 'scraper-.._x_y'
+    assert resolve_lock_name('scraper:oda') != resolve_lock_name(
+        'scraper:capes'
+    )
 
 
 @pytest.mark.parametrize('bad_scope', ['', 'scraper:', 'unknown', 'read_db'])
-def test_resolve_lock_id_invalid_scope(bad_scope):
+def test_resolve_lock_name_invalid_scope(bad_scope):
     with pytest.raises(ValueError, match='Escopo'):
-        resolve_lock_id(bad_scope)
+        resolve_lock_name(bad_scope)
 
 
-def test_try_acquire_and_release_lock_none_scope():
-    conn = MagicMock()
-    assert try_acquire_lock(conn, scope='none') is True
-    assert release_lock(conn, scope='none') is True
-    conn.execute.assert_not_called()
+def test_none_scope_does_not_touch_disk(tmp_path):
+    handle = try_acquire_lock('none', locks_dir=tmp_path / 'locks')
+    assert handle is not None
+    release_lock(handle)
+    assert not (tmp_path / 'locks').exists()
 
 
-def test_try_acquire_and_release_lock_executes_advisory_sql():
-    conn = MagicMock()
-    conn.execute.return_value.scalar.return_value = True
+def test_lock_is_exclusive_and_released(tmp_path):
+    first = try_acquire_lock('write_db', locks_dir=tmp_path)
+    assert first is not None
+    assert try_acquire_lock('write_db', locks_dir=tmp_path) is None
 
-    assert try_acquire_lock(conn, scope='scraper:oda') is True
-    _, params = conn.execute.call_args[0]
-    assert params == {'id': resolve_lock_id('scraper:oda')}
+    other = try_acquire_lock('scraper:oda', locks_dir=tmp_path)
+    assert other is not None
+    release_lock(other)
 
-    conn.execute.reset_mock()
-    conn.execute.return_value.scalar.return_value = False
-    assert try_acquire_lock(conn, scope='write_db') is False
+    release_lock(first)
+    again = try_acquire_lock('write_db', locks_dir=tmp_path)
+    assert again is not None
+    release_lock(again)
+    release_lock(again)  # idempotente
 
-    conn.execute.reset_mock()
-    conn.execute.return_value.scalar.return_value = True
-    assert release_lock(conn, scope='scraper:oda') is True
-    _, rel_params = conn.execute.call_args[0]
-    assert rel_params == {'id': resolve_lock_id('scraper:oda')}
+
+def test_lock_is_exclusive_across_processes(tmp_path):
+    handle = try_acquire_lock('write_db', locks_dir=tmp_path)
+    assert handle is not None
+    code = (
+        'import sys; from pathlib import Path;'
+        'from simcc_etl.core.locking import try_acquire_lock;'
+        'h = try_acquire_lock("write_db", locks_dir=Path(sys.argv[1]));'
+        'sys.exit(0 if h is None else 1)'
+    )
+    busy = subprocess.run(
+        [sys.executable, '-c', code, str(tmp_path)], check=False
+    )
+    assert busy.returncode == 0
+
+    release_lock(handle)
+    free = subprocess.run(
+        [sys.executable, '-c', code, str(tmp_path)], check=False
+    )
+    assert free.returncode == 1
 
 
 def test_already_running_error_is_exception():

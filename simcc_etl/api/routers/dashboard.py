@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 
-from simcc_etl.core.database import EtlRun, get_write_session
+from simcc_etl.core.database import EtlRun, get_etl_session
 from simcc_etl.core.settings import Settings
 
 dashboard_router = APIRouter(prefix='/dashboard', tags=['Dashboard'])
@@ -151,7 +151,7 @@ def _get_runs_from_filesystem(limit: int = 50) -> list[dict[str, Any]]:
 
 def _get_runs_from_db(limit: int = 50) -> list[dict[str, Any]] | None:
     try:
-        session = get_write_session()
+        session = get_etl_session()
         try:
             stmt = (
                 select(EtlRun).order_by(EtlRun.started_at.desc()).limit(limit)
@@ -216,7 +216,7 @@ def list_dashboard_runs(
 def get_dashboard_run(run_id: str) -> dict[str, Any]:
     """Retorna detalhes de uma execução específica."""
     try:
-        session = get_write_session()
+        session = get_etl_session()
         try:
             uuid_obj = UUID(run_id)
             r = session.scalar(select(EtlRun).where(EtlRun.id == uuid_obj))
@@ -261,7 +261,7 @@ def get_dashboard_run_logs(
     """Retorna linhas de log de uma execução específica com paginação."""
     run_status = 'UNKNOWN'
     try:
-        session = get_write_session()
+        session = get_etl_session()
         try:
             r = session.scalar(select(EtlRun).where(EtlRun.id == UUID(run_id)))
             if r:

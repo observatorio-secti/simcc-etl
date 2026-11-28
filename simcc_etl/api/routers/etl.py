@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from simcc_etl.api.deps import DbSession, verify_api_key
-from simcc_etl.core.database import EtlRun, get_write_session
+from simcc_etl.core.database import EtlRun, get_etl_session
 from simcc_etl.core.locking import AlreadyRunningError
 from simcc_etl.core.settings import Settings
 from simcc_etl.core.types import RoutineCategory, RoutineKind, ScheduleCadence
@@ -259,7 +259,7 @@ def get_run_logs(
     """Retorna fatia incremental dos logs JSONL e o total de linhas."""
     run_status = 'UNKNOWN'
     try:
-        session = get_write_session()
+        session = get_etl_session()
         try:
             r = session.scalar(select(EtlRun).where(EtlRun.id == run_id))
             if r:
