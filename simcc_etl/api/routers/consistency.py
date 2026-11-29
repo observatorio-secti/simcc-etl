@@ -12,6 +12,7 @@ from simcc_etl.orchestration.consistency import (
     COVERAGE_FULL,
     COVERAGE_NA,
     COVERAGE_PARTIAL,
+    EXPORT_STATUS_REVERSE_MAP,
     STATUS_COMPLETED,
     STATUS_FAILED,
     STATUS_IN_PROGRESS,
@@ -25,6 +26,12 @@ from simcc_etl.orchestration.consistency import (
 consistency_router = APIRouter(tags=['Consistency'])
 
 ReportStatus = Literal['IN_PROGRESS', 'COMPLETED', 'PARTIAL', 'FAILED']
+ExportReportStatus = Literal[
+    'EM_ANDAMENTO',
+    'CONCLUIDO',
+    'CONCLUIDO_PARCIAL',
+    'FALHA',
+]
 ReportCoverage = Literal['FULL', 'PARTIAL', 'NA']
 HealthStatus = Literal['OK', 'WARNING', 'CRITICAL', 'PENDING']
 
@@ -153,17 +160,25 @@ class HistoryQueryParams:
 class ExportQueryParams:
     """Parâmetros de consulta para exportação externa em português."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913, PLR0917
         self,
         apenas_ultimos: bool = False,
         desde: datetime | None = None,
         tipo: str | None = None,
+        tipos: Annotated[list[str] | None, Query()] = None,
+        cobertura: ReportCoverage | None = None,
+        estado: ExportReportStatus | None = None,
+        origem: str | None = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
         offset: Annotated[int, Query(ge=0)] = 0,
     ):
         self.apenas_ultimos = apenas_ultimos
         self.desde = desde
         self.tipo = tipo
+        self.tipos = tipos
+        self.cobertura = cobertura
+        self.estado = estado
+        self.origem = origem
         self.limit = limit
         self.offset = offset
 
@@ -377,6 +392,25 @@ def update_consistency_report(
 # usam intencionalmente nomes em português porque projetos externos parceiros
 # consomem essa rota diretamente no contrato `relatorio_consistencia`.
 # Todo o restante da base interna do `simcc-etl` permanece em inglês.
+def _matches_export_filters(
+    row: ConsistencyReport,
+    params: ExportQueryParams,
+    desde_utc: datetime | None,
+    internal_status: str | None,
+) -> bool:
+    if desde_utc is not None and ensure_utc(row.started_at) < desde_utc:
+        return False
+    if params.tipos is not None and row.type not in params.tipos:
+        return False
+    if params.cobertura is not None and row.coverage != params.cobertura:
+        return False
+    if internal_status is not None and row.status != internal_status:
+        return False
+    if params.origem is not None and row.origin != params.origem:
+        return False
+    return True
+
+
 @consistency_router.get(
     '/consistencia/export',
     response_model=list[RelatorioConsistenciaExport],
@@ -387,6 +421,12 @@ def export_relatorios_consistencia(
     params: Annotated[ExportQueryParams, Depends()],
 ) -> list[RelatorioConsistenciaExport]:
     """Exporta registros no formato esperado por sistemas externos."""
+    internal_status = (
+        EXPORT_STATUS_REVERSE_MAP[params.estado]
+        if params.estado is not None
+        else None
+    )
+
     if params.apenas_ultimos:
         summaries = build_type_summaries(session, filter_type=params.tipo)
         selected: dict[str, ConsistencyReport] = {}
@@ -394,9 +434,8 @@ def export_relatorios_consistencia(
         for item in summaries:
             for key in ('last_attempt', 'last_complete_success'):
                 row = item[key]
-                if row is not None and (
-                    desde_utc is None
-                    or ensure_utc(row.started_at) >= desde_utc
+                if row is not None and _matches_export_filters(
+                    row, params, desde_utc, internal_status
                 ):
                     selected[row.id] = row
         ordered = sorted(
@@ -413,6 +452,14 @@ def export_relatorios_consistencia(
     stmt = select(ConsistencyReport)
     if params.tipo:
         stmt = stmt.where(ConsistencyReport.type == params.tipo)
+    if params.tipos is not None:
+        stmt = stmt.where(ConsistencyReport.type.in_(params.tipos))
+    if params.cobertura is not None:
+        stmt = stmt.where(ConsistencyReport.coverage == params.cobertura)
+    if internal_status is not None:
+        stmt = stmt.where(ConsistencyReport.status == internal_status)
+    if params.origem is not None:
+        stmt = stmt.where(ConsistencyReport.origin == params.origem)
     if params.desde:
         stmt = stmt.where(ConsistencyReport.started_at >= params.desde)
 

@@ -201,3 +201,120 @@ def test_history_and_portuguese_export_contract(client):
     assert by_id['oa-fail']['erro'] == 'HTTP 429'
     assert by_id['oa-ok']['estado'] == 'CONCLUIDO'
     assert by_id['oa-ok']['resultado']['tipo'] == 'openalex'
+
+
+def test_export_filters_cobertura_estado_tipos_origem(client):
+    test_client, sm = client
+    now = datetime.now(timezone.utc)
+
+    with sm() as session:
+        session.add_all([
+            ConsistencyReport(
+                id='soap-full-sys',
+                type='soap_lattes',
+                origin='system',
+                status='COMPLETED',
+                coverage='FULL',
+                started_at=now - timedelta(hours=1),
+                ended_at=now - timedelta(hours=1),
+                before={},
+            ),
+            ConsistencyReport(
+                id='soap-partial-sys',
+                type='soap_lattes',
+                origin='system',
+                status='PARTIAL',
+                coverage='PARTIAL',
+                started_at=now - timedelta(minutes=30),
+                ended_at=now - timedelta(minutes=30),
+                before={},
+            ),
+            ConsistencyReport(
+                id='pub-running-sys',
+                type='publish_to_read_db',
+                origin='system',
+                status='IN_PROGRESS',
+                coverage='FULL',
+                started_at=now - timedelta(minutes=10),
+                before={},
+            ),
+            ConsistencyReport(
+                id='qualis-manual-fail',
+                type='qualis',
+                origin='manual',
+                status='FAILED',
+                coverage='NA',
+                started_at=now - timedelta(minutes=5),
+                ended_at=now - timedelta(minutes=5),
+                before={},
+                error='Planilha inválida',
+            ),
+        ])
+        session.commit()
+
+    # 1. cobertura=FULL ignora PARTIAL/NA e não desperdiça limit
+    resp_cov = test_client.get(
+        '/consistencia/export',
+        headers=HEADERS,
+        params={'cobertura': 'FULL', 'limit': 2},
+    )
+    assert resp_cov.status_code == status.HTTP_200_OK
+    assert [r['id'] for r in resp_cov.json()] == [
+        'pub-running-sys',
+        'soap-full-sys',
+    ]
+
+    # 2. estado traduzido para português
+    resp_running = test_client.get(
+        '/consistencia/export',
+        headers=HEADERS,
+        params={'estado': 'EM_ANDAMENTO'},
+    )
+    assert resp_running.status_code == status.HTTP_200_OK
+    assert [r['id'] for r in resp_running.json()] == ['pub-running-sys']
+
+    resp_partial = test_client.get(
+        '/consistencia/export',
+        headers=HEADERS,
+        params={'estado': 'CONCLUIDO_PARCIAL'},
+    )
+    assert resp_partial.status_code == status.HTTP_200_OK
+    assert [r['id'] for r in resp_partial.json()] == ['soap-partial-sys']
+
+    # 3. tipos repetidos (?tipos=...&tipos=...)
+    resp_tipos = test_client.get(
+        '/consistencia/export',
+        headers=HEADERS,
+        params=[('tipos', 'soap_lattes'), ('tipos', 'publish_to_read_db')],
+    )
+    assert resp_tipos.status_code == status.HTTP_200_OK
+    assert {r['id'] for r in resp_tipos.json()} == {
+        'soap-full-sys',
+        'soap-partial-sys',
+        'pub-running-sys',
+    }
+
+    # 4. origem (system vs manual)
+    resp_manual = test_client.get(
+        '/consistencia/export',
+        headers=HEADERS,
+        params={'origem': 'manual'},
+    )
+    assert resp_manual.status_code == status.HTTP_200_OK
+    assert [r['id'] for r in resp_manual.json()] == ['qualis-manual-fail']
+
+    # 5. Combinação com apenas_ultimos=True
+    resp_latest = test_client.get(
+        '/consistencia/export',
+        headers=HEADERS,
+        params=[
+            ('apenas_ultimos', 'true'),
+            ('cobertura', 'FULL'),
+            ('estado', 'CONCLUIDO'),
+            ('origem', 'system'),
+            ('tipos', 'soap_lattes'),
+            ('tipos', 'qualis'),
+        ],
+    )
+    assert resp_latest.status_code == status.HTTP_200_OK
+    assert [r['id'] for r in resp_latest.json()] == ['soap-full-sys']

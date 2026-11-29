@@ -36,6 +36,10 @@ EXPORT_STATUS_MAP: dict[str, str] = {
     STATUS_PARTIAL: 'CONCLUIDO_PARCIAL',
     STATUS_FAILED: 'FALHA',
 }
+EXPORT_STATUS_REVERSE_MAP: dict[str, str] = {
+    export_status: internal_status
+    for internal_status, export_status in EXPORT_STATUS_MAP.items()
+}
 
 
 @dataclass(frozen=True)
