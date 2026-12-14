@@ -276,6 +276,20 @@ def run(
     records_to_insert = list(linked_by_key.values())
 
     if members_to_upsert:
+        names_by_pg: dict[str, list[str]] = defaultdict(list)
+        for member in members_to_upsert:
+            names_by_pg[member['graduate_program_id']].append(
+                member['normalized_name']
+            )
+        for pg_id, norm_names in names_by_pg.items():
+            session.execute(
+                text(
+                    'DELETE FROM public.graduate_program_member '
+                    'WHERE graduate_program_id = CAST(:pg_id AS uuid) '
+                    'AND NOT (normalized_name = ANY(:names))'
+                ),
+                {'pg_id': pg_id, 'names': norm_names},
+            )
         session.execute(UPSERT_MEMBER_SQL, members_to_upsert)
     if records_to_insert:
         session.execute(INSERT_GPR_SQL, records_to_insert)

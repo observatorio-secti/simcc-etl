@@ -285,6 +285,7 @@ def test_run_researchers_upserts_by_pair(tmp_path):
         MagicMock(),
         MagicMock(),
         MagicMock(),
+        MagicMock(),
     ]
 
     settings_mock = MagicMock()
@@ -369,6 +370,7 @@ def test_run_researchers_disambiguates_homonyms_by_institution(tmp_path):
         ri_exec,
         prog_exec,
         gpi_exec,
+        MagicMock(),
         MagicMock(),
         MagicMock(),
         MagicMock(),
