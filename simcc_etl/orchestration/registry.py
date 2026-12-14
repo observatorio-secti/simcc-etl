@@ -399,6 +399,20 @@ def register_all_routines() -> None:
             consistency_types=('capes_scraping',),
         ),
         RoutineSpec(
+            id='scrape_capes_program_institutions',
+            fn=capes_scraper.run_program_institutions,
+            title='Coletar instituições associadas CAPES',
+            description=(
+                'Consulta no Sucupira as instituições associadas (sede e '
+                'parceiras) dos programas em forma associativa.'
+            ),
+            kind=RoutineKind.SCRAPER,
+            category=RoutineCategory.SCRAPING,
+            schedule=ScheduleCadence.SEMIANNUAL,
+            lock_scope='scraper:capes',
+            consistency_types=('capes_scraping',),
+        ),
+        RoutineSpec(
             id='scrape_capes_researchers',
             fn=capes_scraper.run_researchers,
             title='Coletar docentes CAPES',
@@ -480,6 +494,10 @@ def register_all_routines() -> None:
                 (
                     'graduate_program_researchers',
                     'SELECT COUNT(*) FROM graduate_program_researcher',
+                ),
+                (
+                    'graduate_program_members',
+                    'SELECT COUNT(*) FROM graduate_program_member',
                 ),
             ),
         ),
