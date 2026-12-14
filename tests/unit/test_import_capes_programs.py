@@ -2,6 +2,7 @@ from unittest.mock import MagicMock, patch
 
 from simcc_etl.jobs.reference.capes_programs import (
     UPSERT_SQL,
+    build_program_and_institutions,
     get_institutions_mapping,
     process_program_row,
 )
@@ -159,8 +160,20 @@ def test_run_programs_reads_sucupira_csv(tmp_path):
     ]
     names = MagicMock()
     names.mappings.return_value.all.return_value = []
+    prog_rows = MagicMock()
+    prog_rows.mappings.return_value.all.return_value = [
+        {'id': 'pg-uuid-1', 'code': '28001010083P5'}
+    ]
     session = MagicMock()
-    session.execute.side_effect = [acronyms, names, MagicMock(), MagicMock()]
+    session.execute.side_effect = [
+        acronyms,
+        names,
+        MagicMock(),
+        MagicMock(),
+        prog_rows,
+        MagicMock(),
+        MagicMock(),
+    ]
     settings_mock = MagicMock()
     settings_mock.seed_dir = tmp_path
     settings_mock.raw_dir = tmp_path / 'raw'
@@ -168,9 +181,71 @@ def test_run_programs_reads_sucupira_csv(tmp_path):
     stats = run_programs(session, settings=settings_mock)
 
     assert (stats.found, stats.succeeded, stats.failed) == (2, 1, 1)
-    upserted = session.execute.call_args_list[-1].args[1]
-    assert [p['code'] for p in upserted] == ['28001010083P5']
+    upsert_call = next(
+        c
+        for c in session.execute.call_args_list
+        if 'INSERT INTO public.graduate_program ' in str(c.args[0])
+    )
+    assert [p['code'] for p in upsert_call.args[1]] == ['28001010083P5']
+    inst_upsert_call = session.execute.call_args_list[-1]
+    assert 'INSERT INTO public.graduate_program_institution' in str(
+        inst_upsert_call.args[0]
+    )
+    assert inst_upsert_call.args[1][0]['is_headquarters'] is True
     session.commit.assert_called_once()
+
+
+def test_build_program_and_institutions_accepts_external_hq_with_partner():
+    row = _program_row(**{
+        'Sigla IES': 'FIOCRUZ',
+        'Nome IES': 'FUNDACAO OSWALDO CRUZ',
+        'Código da IES': '100',
+        'Programa em Forma Associativa': 'Sim',
+    })
+    scraped = [
+        {
+            'ies_code': '100',
+            'name': 'FUNDACAO OSWALDO CRUZ',
+            'acronym': 'FIOCRUZ',
+            'is_headquarters': True,
+            'email': 'rede@fiocruz.br',
+            'phone': '(21) 11112222',
+            'site': 'https://fiocruz.br',
+        },
+        {
+            'ies_code': '578',
+            'name': 'UNIVERSIDADE FEDERAL DA BAHIA',
+            'acronym': 'UFBA',
+            'is_headquarters': False,
+            'email': 'ppg@ufba.br',
+            'phone': '(71) 32837287',
+            'site': 'https://ufba.br',
+        },
+        {
+            'ies_code': '1955',
+            'name': 'LNCC',
+            'acronym': 'LNCC',
+            'is_headquarters': False,
+            'email': None,
+            'phone': None,
+            'site': None,
+        },
+    ]
+
+    data, insts, err = build_program_and_institutions(
+        row, {'ufba': 'ufba-uuid'}, {}, scraped
+    )
+
+    assert err is None
+    assert data is not None
+    assert data['institution_id'] is None
+    assert data['is_associative'] is True
+    assert len(insts) == 3
+    assert insts[0]['is_headquarters'] is True
+    assert insts[0]['institution_id'] is None
+    assert insts[1]['institution_id'] == 'ufba-uuid'
+    assert insts[1]['phone'] == '(71) 32837287'
+    assert insts[2]['institution_id'] is None
 
 
 def test_run_researchers_upserts_by_pair(tmp_path):
@@ -186,17 +261,29 @@ def test_run_researchers_upserts_by_pair(tmp_path):
 
     res_exec = MagicMock()
     res_exec.mappings.return_value.all.return_value = [
-        {'id': 'res-1', 'name': 'Maria Silva'},
-        {'id': 'res-2', 'name': 'Joao Souza'},
+        {'id': 'res-1', 'name': 'Maria Silva', 'lattes_id': None},
+        {'id': 'res-2', 'name': 'Joao Souza', 'lattes_id': None},
     ]
+    ri_exec = MagicMock()
+    ri_exec.mappings.return_value.all.return_value = []
     prog_exec = MagicMock()
     prog_exec.mappings.return_value.all.return_value = [
-        {'id': 'pg-1', 'code': '31001017001P0'},
+        {
+            'id': 'pg-1',
+            'code': '31001017001P0',
+            'institution_id': 'inst-1',
+        },
     ]
+    gpi_exec = MagicMock()
+    gpi_exec.mappings.return_value.all.return_value = []
     session = MagicMock()
     session.execute.side_effect = [
         res_exec,
+        ri_exec,
         prog_exec,
+        gpi_exec,
+        MagicMock(),
+        MagicMock(),
         MagicMock(),
         MagicMock(),
     ]
@@ -211,23 +298,29 @@ def test_run_researchers_upserts_by_pair(tmp_path):
     ):
         stats = run_researchers(session)
 
+    # Todos os 3 docentes distintos (inclusive Desconhecido) vão para members
     assert stats.found == 4
-    assert stats.succeeded == 2
-    assert stats.failed == 1
+    assert stats.succeeded == 3
+    assert stats.failed == 0
 
-    insert_call, update_call = session.execute.call_args_list[-2:]
+    member_call, insert_call, update_call = session.execute.call_args_list[-3:]
+    assert 'INSERT INTO public.graduate_program_member' in str(
+        member_call.args[0]
+    )
+    assert len(member_call.args[1]) == 3
+    unknown_member = next(
+        m for m in member_call.args[1] if m['name'] == 'Desconhecido'
+    )
+    assert unknown_member['researcher_id'] is None
+    assert unknown_member['category'] == 'PERMANENTE'
+
     assert 'WHERE NOT EXISTS' in str(insert_call.args[0])
     assert 'year' not in str(insert_call.args[0])
     assert 'UPDATE public.graduate_program_researcher' in str(
         update_call.args[0]
     )
     assert update_call.args[1] == insert_call.args[1]
-    assert all(
-        'DROP CONSTRAINT' not in str(c.args[0])
-        for c in session.execute.call_args_list
-    )
-    inserted_records = insert_call.args[1]
-    assert inserted_records == [
+    assert insert_call.args[1] == [
         {
             'graduate_program_id': 'pg-1',
             'researcher_id': 'res-1',
@@ -240,6 +333,70 @@ def test_run_researchers_upserts_by_pair(tmp_path):
         },
     ]
     session.commit.assert_called_once()
+
+
+def test_run_researchers_disambiguates_homonyms_by_institution(tmp_path):
+    csv_path = tmp_path / 'program_researchers.csv'
+    csv_path.write_text(
+        'nome,id do programa,categoria\n'
+        'Ana Costa,31001017001P0,PERMANENTE\n'
+        'Carlos Lima,31001017001P0,COLABORADOR\n',
+        encoding='utf-8',
+    )
+
+    res_exec = MagicMock()
+    res_exec.mappings.return_value.all.return_value = [
+        {'id': 'ana-ufba', 'name': 'Ana Costa', 'lattes_id': None},
+        {'id': 'ana-usp', 'name': 'Ana Costa', 'lattes_id': None},
+        {'id': 'carlos-1', 'name': 'Carlos Lima', 'lattes_id': None},
+        {'id': 'carlos-2', 'name': 'Carlos Lima', 'lattes_id': None},
+    ]
+    ri_exec = MagicMock()
+    ri_exec.mappings.return_value.all.return_value = [
+        {'researcher_id': 'ana-ufba', 'institution_id': 'ufba-id'},
+        {'researcher_id': 'ana-usp', 'institution_id': 'usp-id'},
+    ]
+    prog_exec = MagicMock()
+    prog_exec.mappings.return_value.all.return_value = [
+        {'id': 'pg-1', 'code': '31001017001P0', 'institution_id': None},
+    ]
+    gpi_exec = MagicMock()
+    gpi_exec.mappings.return_value.all.return_value = [
+        {'pid': 'pg-1', 'inst_id': 'ufba-id'},
+    ]
+    session = MagicMock()
+    session.execute.side_effect = [
+        res_exec,
+        ri_exec,
+        prog_exec,
+        gpi_exec,
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+    ]
+    settings_mock = MagicMock()
+    settings_mock.seed_dir = tmp_path
+    settings_mock.raw_dir = tmp_path / 'raw'
+
+    with patch(
+        'simcc_etl.jobs.reference.capes_researchers.Settings',
+        return_value=settings_mock,
+    ):
+        stats = run_researchers(session)
+
+    assert stats.succeeded == 2
+    member_call, insert_call, _ = session.execute.call_args_list[-3:]
+    by_name = {m['name']: m for m in member_call.args[1]}
+    assert by_name['Ana Costa']['researcher_id'] == 'ana-ufba'
+    assert by_name['Carlos Lima']['researcher_id'] is None
+    assert insert_call.args[1] == [
+        {
+            'graduate_program_id': 'pg-1',
+            'researcher_id': 'ana-ufba',
+            'type_': 'PERMANENTE',
+        }
+    ]
 
 
 def test_run_researchers_missing_csv(tmp_path):

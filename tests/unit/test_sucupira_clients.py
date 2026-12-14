@@ -55,6 +55,100 @@ def test_download_programs_csv_does_not_retry_client_errors():
         sucupira.download_programs_csv(client, backoff_s=0)
 
 
+def test_find_program_id_and_extract_institutions():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == '/programas':
+            return httpx.Response(200)
+        if request.url.path == '/api/data/online/ppg':
+            return httpx.Response(
+                200,
+                json={
+                    'content': [
+                        {'codigo': '28001010064P0', 'idPrograma': 203573}
+                    ]
+                },
+            )
+        if request.url.path == '/api/data/online/ppg/203573':
+            return httpx.Response(
+                200,
+                json={
+                    'online': {
+                        'instituicoes': [
+                            {
+                                'idIes': 4354,
+                                'nomeIes': 'UNIVERSIDADE FEDERAL DA BAHIA',
+                                'siglaIes': 'UFBA',
+                                'principal': 1,
+                                'contatoEmail': 'dmmdc@ufba.br',
+                                'telDdd': '71 ',
+                                'telNumero': '32837287',
+                                'contatoUrl': 'http://ufba.br',
+                            },
+                            {
+                                'idIes': 3870,
+                                'nomeIes': 'UNIVERSIDADE DO ESTADO DA BAHIA',
+                                'siglaIes': 'UNEB',
+                                'principal': 0,
+                                'contatoEmail': 'dmmdc@ufba.br',
+                                'telDdd': '71',
+                                'telNumero': '36345370',
+                                'contatoUrl': 'http://uneb.br',
+                            },
+                        ]
+                    }
+                },
+            )
+        return httpx.Response(404)
+
+    client = httpx.Client(
+        base_url=sucupira.BASE_URL, transport=httpx.MockTransport(handler)
+    )
+    prog_id = sucupira.find_program_id(
+        '28001010064P0', client=client, backoff_s=0
+    )
+    assert prog_id == 203573
+    detail = sucupira.fetch_program_detail(prog_id, client=client, backoff_s=0)
+    insts = sucupira.extract_program_institutions(detail)
+    assert len(insts) == 2
+    assert insts[0]['acronym'] == 'UFBA'
+    assert insts[0]['is_headquarters'] is True
+    assert insts[0]['phone'] == '(71) 32837287'
+    assert insts[1]['acronym'] == 'UNEB'
+    assert insts[1]['is_headquarters'] is False
+
+
+def test_partner_targets_includes_associative_partner():
+    programs = [
+        {
+            'Código Programa': '99001010001P0',
+            'Situação Programa': 'EM FUNCIONAMENTO',
+            'Sigla IES': 'FIOCRUZ',
+            'Nome IES': 'FIOCRUZ',
+            'Código da IES': '100',
+        }
+    ]
+    assoc = {
+        '99001010001P0': [
+            {
+                'ies_code': '100',
+                'name': 'FIOCRUZ',
+                'acronym': 'FIOCRUZ',
+                'is_headquarters': True,
+            },
+            {
+                'ies_code': '4354',
+                'name': 'UFBA',
+                'acronym': 'UFBA',
+                'is_headquarters': False,
+            },
+        ]
+    }
+    targets = partner_targets(programs, {'ufba'}, assoc)
+    assert len(targets) == 2
+    assert {t.ies_id for t in targets} == {'100', '4354'}
+    assert all(t.program_codes == ['99001010001P0'] for t in targets)
+
+
 # -- Sucupira legado --
 
 PAGE_HTML = """

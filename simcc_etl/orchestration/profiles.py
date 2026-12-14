@@ -23,6 +23,7 @@ PROFILES: dict[str, list[str]] = {
     ],
     'semiannual': [
         'scrape_capes_programs',
+        'scrape_capes_program_institutions',
         'scrape_capes_researchers',
         'scrape_capes_research_lines',
         'import_capes_programs',
