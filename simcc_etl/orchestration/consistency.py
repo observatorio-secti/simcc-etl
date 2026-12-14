@@ -295,6 +295,22 @@ def capture_snapshot(
         snapshot.update(_probe_openalex(session, settings=settings))
         return snapshot
 
+    if report_type == 'capes_researchers':
+        total_members = _safe_scalar(
+            session, 'SELECT COUNT(*) FROM graduate_program_member'
+        )
+        linked_members = _safe_scalar(
+            session,
+            'SELECT COUNT(*) FROM graduate_program_member '
+            'WHERE researcher_id IS NOT NULL',
+        )
+        if total_members is not None and linked_members is not None:
+            snapshot['members_total'] = total_members
+            snapshot['members_linked'] = linked_members
+            snapshot['members_unlinked'] = max(
+                0, total_members - linked_members
+            )
+
     probes = _probes_for_type(report_type)
     unavailable = 0
     for key, query in probes:

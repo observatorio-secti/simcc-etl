@@ -12,7 +12,10 @@ saber quais IES e programas consultar no Sucupira legado.
 
 import csv
 import io
+import json
+import time
 from dataclasses import dataclass, field
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -20,7 +23,7 @@ from sqlalchemy.orm import Session
 from simcc_etl.clients import sucupira, sucupira_legado
 from simcc_etl.core.logging import get_logger
 from simcc_etl.core.settings import Settings
-from simcc_etl.core.text import normalize_text
+from simcc_etl.core.text import clean_code, normalize_text
 from simcc_etl.core.types import Stats
 from simcc_etl.scrapers.base import RawSnapshotWriter, resolve_raw_file
 
@@ -35,12 +38,16 @@ CAPES_COLLECTION_YEAR = 2025
 EXTRA_PARTNER_ACRONYMS = ('SENAI CIMATEC',)
 
 PROGRAMS_SOURCE = 'capes_programs'
+PROGRAM_INSTITUTIONS_SOURCE = 'capes_program_institutions'
 RESEARCHERS_SOURCE = 'capes_researchers'
 RESEARCH_LINES_SOURCE = 'capes_research_lines'
 
 PROGRAMS_FILE = 'programs.csv'
+PROGRAM_INSTITUTIONS_FILE = 'program_institutions.json'
 RESEARCHERS_FILE = 'program_researchers.csv'
 RESEARCH_LINES_FILE = 'program_research_lines.csv'
+
+ASSOCIATIVE_DETAIL_DELAY_S = 0.2
 
 RESEARCHERS_HEADER = ('nome', 'id do programa', 'categoria')
 # Colunas da consulta de linhas do Sucupira -> colunas do CSV gravado.
@@ -83,19 +90,48 @@ def _partner_acronyms(session: Session) -> set[str]:
     }
 
 
+def _load_associative_institutions(
+    cfg: Settings,
+) -> dict[str, list[dict[str, Any]]]:
+    inst_file = resolve_raw_file(
+        cfg, PROGRAM_INSTITUTIONS_SOURCE, PROGRAM_INSTITUTIONS_FILE
+    )
+    if not inst_file.exists():
+        return {}
+    try:
+        payload = json.loads(inst_file.read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+    return {
+        clean_code(code): entry.get('institutions') or []
+        for code, entry in payload.items()
+        if isinstance(entry, dict)
+    }
+
+
 def partner_targets(
-    programs: list[dict], acronyms: set[str]
+    programs: list[dict],
+    acronyms: set[str],
+    associative_institutions: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[PartnerIes]:
     """Agrupa por IES os programas em funcionamento das parceiras."""
     by_ies: dict[str, PartnerIes] = {}
+    assoc_map = associative_institutions or {}
     for row in programs:
-        if normalize_text(row.get('Sigla IES')) not in acronyms:
-            continue
         if row.get('Situação Programa') != 'EM FUNCIONAMENTO':
             continue
-        ies_id = (row.get('Código da IES') or '').strip()
         code = (row.get('Código Programa') or '').strip()
+        ies_id = (row.get('Código da IES') or '').strip()
         if not ies_id or not code:
+            continue
+        is_partner = normalize_text(row.get('Sigla IES')) in acronyms
+        if not is_partner:
+            insts = assoc_map.get(clean_code(code), [])
+            is_partner = any(
+                normalize_text(inst.get('acronym')) in acronyms
+                for inst in insts
+            )
+        if not is_partner:
             continue
         ies = by_ies.setdefault(
             ies_id, PartnerIes(ies_id=ies_id, name=row.get('Nome IES', ''))
@@ -113,7 +149,84 @@ def _load_partner_targets(session: Session, cfg: Settings) -> list[PartnerIes]:
         )
         return []
     _, programs = sucupira.parse_programs_csv(programs_csv.read_bytes())
-    return partner_targets(programs, _partner_acronyms(session))
+    assoc_map = _load_associative_institutions(cfg)
+    return partner_targets(programs, _partner_acronyms(session), assoc_map)
+
+
+def run_program_institutions(
+    session: Session,
+    *,
+    lattes_ids: list[str] | None = None,
+    settings: Settings | None = None,
+) -> Stats:
+    """Coleta instituições associadas dos programas em forma associativa."""
+    cfg = settings or Settings()
+    programs_csv = resolve_raw_file(cfg, PROGRAMS_SOURCE, PROGRAMS_FILE)
+    if not programs_csv.exists():
+        logger.warning(
+            'CSV de programas não encontrado; rode scrape_capes_programs.',
+            path=str(programs_csv),
+        )
+        return Stats(found=0, succeeded=0, failed=0)
+
+    _, rows = sucupira.parse_programs_csv(programs_csv.read_bytes())
+    associative_codes = [
+        (r.get('Código Programa') or '').strip()
+        for r in rows
+        if r.get('Situação Programa') == 'EM FUNCIONAMENTO'
+        and (r.get('Programa em Forma Associativa') or '').strip().lower()
+        == 'sim'
+        and (r.get('Código Programa') or '').strip()
+    ]
+    if not associative_codes:
+        return Stats(found=0, succeeded=0, failed=0)
+
+    results: dict[str, dict[str, Any]] = {}
+    failed = 0
+    client = sucupira.create_session_client()
+    try:
+        for code in associative_codes:
+            try:
+                prog_id = sucupira.find_program_id(code, client=client)
+                if prog_id is None:
+                    failed += 1
+                    continue
+                detail = sucupira.fetch_program_detail(prog_id, client=client)
+                institutions = sucupira.extract_program_institutions(detail)
+                results[clean_code(code)] = {
+                    'code': code,
+                    'id_programa': prog_id,
+                    'institutions': institutions,
+                }
+            except Exception as exc:
+                logger.warning(
+                    'Falha ao coletar instituições associadas do programa',
+                    code=code,
+                    error=str(exc),
+                )
+                failed += 1
+            if ASSOCIATIVE_DETAIL_DELAY_S:
+                time.sleep(ASSOCIATIVE_DETAIL_DELAY_S)
+    finally:
+        client.close()
+
+    if results:
+        RawSnapshotWriter(
+            cfg.raw_dir, PROGRAM_INSTITUTIONS_SOURCE
+        ).write(
+            {
+                PROGRAM_INSTITUTIONS_FILE: json.dumps(
+                    results, ensure_ascii=False, indent=2
+                )
+            },
+            record_count=len(results),
+            metadata={'source_url': sucupira.ONLINE_PPG_URL},
+        )
+    return Stats(
+        found=len(associative_codes),
+        succeeded=len(results),
+        failed=failed,
+    )
 
 
 def run_programs(
