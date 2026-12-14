@@ -49,7 +49,7 @@ RESEARCH_LINES_FILE = 'program_research_lines.csv'
 
 ASSOCIATIVE_DETAIL_DELAY_S = 0.2
 
-RESEARCHERS_HEADER = ('nome', 'id do programa', 'categoria')
+RESEARCHERS_HEADER = ('nome', 'id do programa', 'categoria', 'sigla ies')
 # Colunas da consulta de linhas do Sucupira -> colunas do CSV gravado.
 RESEARCH_LINES_COLUMNS = {
     'Código do Programa': 'Código do Programa',
@@ -67,6 +67,7 @@ class PartnerIes:
 
     ies_id: str
     name: str
+    acronym: str = ''
     program_codes: list[str] = field(default_factory=list)
 
 
@@ -114,7 +115,12 @@ def partner_targets(
     acronyms: set[str],
     associative_institutions: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[PartnerIes]:
-    """Agrupa por IES os programas em funcionamento das parceiras."""
+    """Agrupa por IES os programas em funcionamento das parceiras.
+
+    Em programas em rede, o Sucupira legado lista apenas os docentes de cada
+    IES individualmente; por isso o código do programa é incluído em todas as
+    suas instituições associadas que possuam ``ies_code``.
+    """
     by_ies: dict[str, PartnerIes] = {}
     assoc_map = associative_institutions or {}
     for row in programs:
@@ -124,19 +130,41 @@ def partner_targets(
         ies_id = (row.get('Código da IES') or '').strip()
         if not ies_id or not code:
             continue
-        is_partner = normalize_text(row.get('Sigla IES')) in acronyms
-        if not is_partner:
-            insts = assoc_map.get(clean_code(code), [])
-            is_partner = any(
-                normalize_text(inst.get('acronym')) in acronyms
-                for inst in insts
-            )
+
+        insts = assoc_map.get(clean_code(code), [])
+        is_partner = normalize_text(row.get('Sigla IES')) in acronyms or any(
+            normalize_text(inst.get('acronym')) in acronyms for inst in insts
+        )
         if not is_partner:
             continue
-        ies = by_ies.setdefault(
-            ies_id, PartnerIes(ies_id=ies_id, name=row.get('Nome IES', ''))
-        )
-        ies.program_codes.append(code)
+
+        if insts:
+            for inst in insts:
+                assoc_ies_id = (inst.get('ies_code') or '').strip()
+                assoc_name = (inst.get('name') or '').strip()
+                if not assoc_ies_id or not assoc_name:
+                    continue
+                ies = by_ies.setdefault(
+                    assoc_ies_id,
+                    PartnerIes(
+                        ies_id=assoc_ies_id,
+                        name=assoc_name,
+                        acronym=(inst.get('acronym') or '').strip(),
+                    ),
+                )
+                if code not in ies.program_codes:
+                    ies.program_codes.append(code)
+        else:
+            ies = by_ies.setdefault(
+                ies_id,
+                PartnerIes(
+                    ies_id=ies_id,
+                    name=row.get('Nome IES', ''),
+                    acronym=(row.get('Sigla IES') or '').strip(),
+                ),
+            )
+            if code not in ies.program_codes:
+                ies.program_codes.append(code)
     return sorted(by_ies.values(), key=lambda ies: ies.name)
 
 
@@ -288,7 +316,12 @@ def run_researchers(
         collected += len(by_program)
         for code, docentes in by_program.items():
             rows.extend(
-                (d.get('Docente', ''), code, d.get('Categoria', ''))
+                (
+                    d.get('Docente', ''),
+                    code,
+                    d.get('Categoria', ''),
+                    ies.acronym,
+                )
                 for d in docentes
             )
 

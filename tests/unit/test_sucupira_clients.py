@@ -129,14 +129,24 @@ def test_partner_targets_includes_associative_partner():
     ]
     assoc = {
         '99001010001P0': [
-            {'acronym': 'FIOCRUZ', 'is_headquarters': True},
-            {'acronym': 'UFBA', 'is_headquarters': False},
+            {
+                'ies_code': '100',
+                'name': 'FIOCRUZ',
+                'acronym': 'FIOCRUZ',
+                'is_headquarters': True,
+            },
+            {
+                'ies_code': '4354',
+                'name': 'UFBA',
+                'acronym': 'UFBA',
+                'is_headquarters': False,
+            },
         ]
     }
     targets = partner_targets(programs, {'ufba'}, assoc)
-    assert len(targets) == 1
-    assert targets[0].ies_id == '100'
-    assert targets[0].program_codes == ['99001010001P0']
+    assert len(targets) == 2
+    assert {t.ies_id for t in targets} == {'100', '4354'}
+    assert all(t.program_codes == ['99001010001P0'] for t in targets)
 
 
 # -- Sucupira legado --
