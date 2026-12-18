@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 
 
@@ -34,3 +35,4 @@ class Stats:
     found: int = 0
     succeeded: int = 0
     failed: int = 0
+    reference_at: datetime | None = None

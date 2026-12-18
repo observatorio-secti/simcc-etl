@@ -173,6 +173,26 @@ CONSISTENCY_CATALOG: dict[str, ConsistencyTypeMeta] = {
         label='Publicação no Banco de Leitura',
         category='publication',
     ),
+    'sync_admin_metadata': ConsistencyTypeMeta(
+        type='sync_admin_metadata',
+        label='Metadados Administrativos',
+        category='integration',
+    ),
+    'scrape_oda_groups': ConsistencyTypeMeta(
+        type='scrape_oda_groups',
+        label='Raspagem de Grupos (ODA)',
+        category='scraping',
+    ),
+    'scrape_labs': ConsistencyTypeMeta(
+        type='scrape_labs',
+        label='Raspagem de Laboratórios',
+        category='scraping',
+    ),
+    'import_labs': ConsistencyTypeMeta(
+        type='import_labs',
+        label='Importação de Laboratórios',
+        category='integration',
+    ),
 }
 
 _MANUAL_COUNT_PROBES: dict[str, tuple[tuple[str, str], ...]] = {
@@ -512,7 +532,27 @@ def finish_consistency_reports(
             report.after = after
             report.result = result_payload
             report.ended_at = now
+            if (
+                outcome.stats is not None
+                and outcome.stats.reference_at is not None
+                and (
+                    report.status == STATUS_COMPLETED
+                    or (
+                        report.status == STATUS_PARTIAL
+                        and outcome.stats.succeeded > 0
+                    )
+                )
+            ):
+                report.reference_at = ensure_utc(outcome.stats.reference_at)
             if report.status == STATUS_COMPLETED and not report.reference_at:
+                report.reference_at = now
+            elif (
+                report.type == 'openalex'
+                and report.status == STATUS_PARTIAL
+                and outcome.stats is not None
+                and outcome.stats.succeeded > 0
+                and not report.reference_at
+            ):
                 report.reference_at = now
 
         session.commit()

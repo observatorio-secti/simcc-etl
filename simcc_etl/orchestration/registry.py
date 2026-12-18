@@ -169,6 +169,7 @@ def register_all_routines() -> None:
             kind=RoutineKind.JOB,
             category=RoutineCategory.INTEGRATION,
             schedule=ScheduleCadence.DAILY,
+            consistency_types=('sync_admin_metadata',),
         ),
         RoutineSpec(
             id='sanitize_lattes_data',
@@ -313,6 +314,7 @@ def register_all_routines() -> None:
             category=RoutineCategory.SCRAPING,
             schedule=ScheduleCadence.MONTHLY,
             lock_scope='scraper:oda',
+            consistency_types=('scrape_oda_groups',),
         ),
         RoutineSpec(
             id='sync_oda_research_groups',
@@ -343,6 +345,7 @@ def register_all_routines() -> None:
             category=RoutineCategory.SCRAPING,
             schedule=ScheduleCadence.MONTHLY,
             lock_scope='scraper:labs',
+            consistency_types=('scrape_labs',),
         ),
         RoutineSpec(
             id='import_labs',
@@ -356,6 +359,7 @@ def register_all_routines() -> None:
             category=RoutineCategory.INTEGRATION,
             schedule=ScheduleCadence.MONTHLY,
             blocking=False,
+            consistency_types=('import_labs',),
         ),
         RoutineSpec(
             id='enrich_from_openalex',

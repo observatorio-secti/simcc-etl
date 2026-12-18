@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -10,7 +11,10 @@ from simcc_etl.clients.oda import OdaClient
 from simcc_etl.core.logging import get_logger
 from simcc_etl.core.settings import Settings
 from simcc_etl.core.types import Stats
-from simcc_etl.scrapers.base import read_latest_snapshot
+from simcc_etl.scrapers.base import (
+    parse_manifest_collected_at,
+    read_latest_snapshot,
+)
 
 logger = get_logger('simcc_etl.jobs.sync.oda_groups')
 
@@ -220,28 +224,35 @@ def _save_groups_to_database(
     return succeeded, failed
 
 
-def _load_records(settings: Settings) -> list[dict[str, Any]]:
+def _load_records_with_metadata(
+    settings: Settings,
+) -> tuple[list[dict[str, Any]], datetime | None]:
     snapshot = read_latest_snapshot(settings.raw_dir, 'oda')
     if snapshot is not None:
-        snapshot_dir, _ = snapshot
+        snapshot_dir, manifest = snapshot
         groups_file = snapshot_dir / 'groups.json'
         if groups_file.is_file():
             raw_items = json.loads(groups_file.read_text(encoding='utf-8'))
-            return [
+            records = [
                 _build_record(item['group'], item.get('leaders') or [])
                 if 'group' in item
                 else item
                 for item in raw_items
             ]
+            return records, parse_manifest_collected_at(manifest)
 
     if not settings.ODA_API_URL:
         logger.warning('ODA_API_URL not configured. Skipping routine.')
-        return []
+        return [], None
 
     paired = asyncio.run(
         OdaClient(settings=settings).fetch_groups_and_leaders()
     )
-    return [_build_record(group, leaders) for group, leaders in paired]
+    return [_build_record(group, leaders) for group, leaders in paired], None
+
+
+def _load_records(settings: Settings) -> list[dict[str, Any]]:
+    return _load_records_with_metadata(settings)[0]
 
 
 def run(
@@ -255,7 +266,7 @@ def run(
     logger.info('Starting oda_groups sync job')
     cfg = settings or Settings()
 
-    records = _load_records(cfg)
+    records, collected_at = _load_records_with_metadata(cfg)
     found = len(records)
     if found == 0:
         logger.info('Nenhum grupo ODA para sincronizar.')
@@ -268,4 +279,9 @@ def run(
         succeeded=succeeded,
         failed=failed,
     )
-    return Stats(found=found, succeeded=succeeded, failed=failed)
+    return Stats(
+        found=found,
+        succeeded=succeeded,
+        failed=failed,
+        reference_at=collected_at,
+    )

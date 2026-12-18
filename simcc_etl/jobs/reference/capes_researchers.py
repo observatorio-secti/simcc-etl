@@ -15,7 +15,7 @@ from simcc_etl.core.text import (
     normalize_text,
 )
 from simcc_etl.core.types import Stats
-from simcc_etl.scrapers.base import resolve_raw_file
+from simcc_etl.scrapers.base import resolve_raw_file_with_metadata
 
 logger = get_logger('simcc_etl.jobs.reference.capes_researchers')
 
@@ -196,7 +196,7 @@ def run(
 ) -> Stats:
     """Vincula docentes (indexados ou apenas CAPES) aos programas."""
     settings = settings or Settings()
-    csv_file = resolve_raw_file(
+    csv_file, collected_at = resolve_raw_file_with_metadata(
         settings, 'capes_researchers', 'program_researchers.csv'
     )
     if not csv_file.exists():
@@ -311,4 +311,5 @@ def run(
         found=len(df),
         succeeded=len(members_to_upsert),
         failed=failed,
+        reference_at=collected_at,
     )

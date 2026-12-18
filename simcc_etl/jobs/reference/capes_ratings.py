@@ -10,7 +10,7 @@ from simcc_etl.jobs.reference.capes_programs import (
     SOURCE,
     read_programs,
 )
-from simcc_etl.scrapers.base import resolve_raw_file
+from simcc_etl.scrapers.base import resolve_raw_file_with_metadata
 
 logger = get_logger('simcc_etl.jobs.reference.capes_ratings')
 
@@ -23,7 +23,9 @@ def run(
 ) -> Stats:
     """Atualiza as notas CAPES a partir da coluna "Nota do Programa"."""
     settings = settings or Settings()
-    csv_file = resolve_raw_file(settings, SOURCE, FILENAME)
+    csv_file, collected_at = resolve_raw_file_with_metadata(
+        settings, SOURCE, FILENAME
+    )
     if not csv_file.exists():
         logger.warning(f'Arquivo {csv_file} não encontrado. Pulando.')
         return Stats(found=0, succeeded=0, failed=0)
@@ -49,4 +51,5 @@ def run(
         found=len(rows),
         succeeded=len(valid_ratings),
         failed=len(rows) - len(valid_ratings),
+        reference_at=collected_at,
     )

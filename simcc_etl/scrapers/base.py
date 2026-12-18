@@ -208,6 +208,39 @@ def read_latest_snapshot(
     return snapshot_dir, manifest
 
 
+def parse_manifest_collected_at(
+    manifest: Mapping[str, Any] | None,
+) -> datetime | None:
+    """Parse ISO UTC ``collected_at`` from a snapshot manifest."""
+    if not manifest:
+        return None
+    raw = manifest.get('collected_at')
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def resolve_raw_file_with_metadata(
+    settings: Settings,
+    source: str,
+    filename: str,
+) -> tuple[Path, datetime | None]:
+    """Return ``(file_path, collected_at)`` from latest snapshot or seed."""
+    snapshot = read_latest_snapshot(settings.raw_dir, source)
+    if snapshot is not None:
+        snapshot_dir, manifest = snapshot
+        candidate = snapshot_dir / filename
+        if candidate.exists():
+            return candidate, parse_manifest_collected_at(manifest)
+    return settings.seed_dir / filename, None
+
+
 def resolve_raw_file(
     settings: Settings,
     source: str,
@@ -218,9 +251,4 @@ def resolve_raw_file(
     Falls back to ``settings.seed_dir / filename`` when there is no snapshot
     or the snapshot does not contain the file.
     """
-    snapshot = read_latest_snapshot(settings.raw_dir, source)
-    if snapshot is not None:
-        candidate = snapshot[0] / filename
-        if candidate.exists():
-            return candidate
-    return settings.seed_dir / filename
+    return resolve_raw_file_with_metadata(settings, source, filename)[0]

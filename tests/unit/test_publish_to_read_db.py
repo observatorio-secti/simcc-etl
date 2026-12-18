@@ -113,11 +113,17 @@ def test_run_publishes_via_staging(monkeypatch):
             'simcc_etl.jobs.publish.read_db.publish_via_staging',
             return_value=PublishResult(tables=81, mviews=15),
         ) as mock_publish,
+        patch(
+            'simcc_etl.jobs.publish.read_db._publish_freshness',
+            return_value=True,
+        ) as mock_freshness,
         patch('simcc_etl.jobs.publish.read_db.bump_redis_cache') as mock_bump,
     ):
         stats = run(MagicMock())
 
     mock_publish.assert_called_once()
+    mock_freshness.assert_called_once()
+    assert mock_freshness.call_args.args[0] == 'redis://localhost:6379/0'
     mock_bump.assert_called_once()
     assert (stats.found, stats.succeeded, stats.failed) == (96, 96, 0)
 

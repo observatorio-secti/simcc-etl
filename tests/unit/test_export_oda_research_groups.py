@@ -132,7 +132,8 @@ def test_oda_sync_reads_latest_snapshot(tmp_path):
     ) as save_mock:
         stats = run(session, settings=settings)
 
-    assert stats == Stats(found=1, succeeded=1, failed=0)
+    assert (stats.found, stats.succeeded, stats.failed) == (1, 1, 0)
+    assert stats.reference_at is not None
     saved_records = save_mock.call_args.args[1]
     assert len(saved_records) == 1
     assert saved_records[0]['name'] == 'Grupo Snapshot'

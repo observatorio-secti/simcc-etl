@@ -19,6 +19,7 @@ das tabelas e MVs de ``public``. Superusuário não é necessário.
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from graphlib import TopologicalSorter
 
 import psycopg
@@ -27,9 +28,14 @@ from psycopg import sql
 from psycopg.errors import LockNotAvailable
 from sqlalchemy.orm import Session
 
+from simcc_etl.core.database import get_etl_session
 from simcc_etl.core.logging import get_logger
 from simcc_etl.core.settings import Settings
 from simcc_etl.core.types import Stats
+from simcc_etl.orchestration.freshness import (
+    build_freshness_payload,
+    publish_freshness_to_redis,
+)
 
 logger = get_logger('simcc_etl.jobs.publish.read_db')
 
@@ -669,6 +675,23 @@ def refresh_materialized_views(read_dsn: str) -> int:
         return len(mviews)
 
 
+def _publish_freshness(redis_url: str, published_at: datetime) -> bool:
+    """Calcula e publica o payload de frescor no Redis (best-effort)."""
+    etl_session = None
+    try:
+        etl_session = get_etl_session()
+        payload = build_freshness_payload(
+            etl_session, published_at=published_at
+        )
+        return publish_freshness_to_redis(redis_url, payload)
+    except Exception as exc:
+        logger.warning(f'Could not build/publish data freshness: {exc}')
+        return False
+    finally:
+        if etl_session is not None:
+            etl_session.close()
+
+
 def bump_redis_cache(redis_url: str) -> bool:
     """Incrementa a geração de cache de busca no Redis."""
     try:
@@ -702,7 +725,9 @@ def run(
         result = publish_via_staging(write_dsn, read_dsn)
         tables, mviews = result.tables, result.mviews
 
+    published_at = datetime.now(timezone.utc)
     if settings.REDIS_URL:
+        _publish_freshness(settings.REDIS_URL, published_at)
         bump_redis_cache(settings.REDIS_URL)
 
     logger.info(

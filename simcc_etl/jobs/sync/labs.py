@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -10,7 +11,10 @@ from simcc_etl.core.logging import get_logger
 from simcc_etl.core.settings import Settings
 from simcc_etl.core.text import clean_lattes_id
 from simcc_etl.core.types import Stats
-from simcc_etl.scrapers.base import read_latest_snapshot
+from simcc_etl.scrapers.base import (
+    parse_manifest_collected_at,
+    read_latest_snapshot,
+)
 
 logger = get_logger('simcc_etl.jobs.sync.labs')
 
@@ -23,18 +27,25 @@ def _clean_str(value: Any) -> str | None:
     return cleaned or None
 
 
-def _load_labs(settings: Settings) -> list[dict[str, Any]] | None:
+def _load_labs_with_metadata(
+    settings: Settings,
+) -> tuple[list[dict[str, Any]] | None, datetime | None]:
     """Lê snapshot bruto de laboratórios ou faz fallback para LabsClient."""
     snapshot = read_latest_snapshot(settings.raw_dir, 'labs')
     if snapshot is not None:
-        snapshot_dir, _ = snapshot
+        snapshot_dir, manifest = snapshot
         labs_file = snapshot_dir / 'labs.json'
         if labs_file.is_file():
             data = json.loads(labs_file.read_text(encoding='utf-8'))
             if isinstance(data, list):
-                return data
+                return data, parse_manifest_collected_at(manifest)
 
-    return LabsClient(settings=settings).load_labs()
+    return LabsClient(settings=settings).load_labs(), None
+
+
+def _load_labs(settings: Settings) -> list[dict[str, Any]] | None:
+    """Lê snapshot bruto de laboratórios ou faz fallback para LabsClient."""
+    return _load_labs_with_metadata(settings)[0]
 
 
 def _get_researcher_map(session: Session) -> dict[str, str]:
@@ -227,7 +238,7 @@ def run(
     logger.info('Iniciando job labs sync')
     cfg = settings or Settings()
 
-    labs = _load_labs(cfg)
+    labs, collected_at = _load_labs_with_metadata(cfg)
     if labs is None:
         return Stats(found=0, succeeded=0, failed=0)
 
@@ -255,4 +266,9 @@ def run(
         succeeded=succeeded,
         failed=failed,
     )
-    return Stats(found=found, succeeded=succeeded, failed=failed)
+    return Stats(
+        found=found,
+        succeeded=succeeded,
+        failed=failed,
+        reference_at=collected_at,
+    )

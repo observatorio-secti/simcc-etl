@@ -11,7 +11,10 @@ from simcc_etl.core.logging import get_logger
 from simcc_etl.core.settings import Settings
 from simcc_etl.core.text import clean_code, normalize_text
 from simcc_etl.core.types import Stats
-from simcc_etl.scrapers.base import resolve_raw_file
+from simcc_etl.scrapers.base import (
+    resolve_raw_file,
+    resolve_raw_file_with_metadata,
+)
 
 logger = get_logger('simcc_etl.jobs.reference.capes_programs')
 
@@ -374,7 +377,9 @@ def run(
     traz (coordenador, telefone...) são preservadas.
     """
     settings = settings or Settings()
-    csv_file = resolve_raw_file(settings, SOURCE, FILENAME)
+    csv_file, collected_at = resolve_raw_file_with_metadata(
+        settings, SOURCE, FILENAME
+    )
     if not csv_file.exists():
         logger.warning(f'Arquivo {csv_file} não encontrado. Pulando.')
         return Stats(found=0, succeeded=0, failed=0)
@@ -414,4 +419,5 @@ def run(
         found=len(rows),
         succeeded=len(valid_programs),
         failed=len(rows) - len(valid_programs),
+        reference_at=collected_at,
     )

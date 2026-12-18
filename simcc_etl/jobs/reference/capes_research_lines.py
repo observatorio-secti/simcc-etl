@@ -9,7 +9,7 @@ from simcc_etl.core.logging import get_logger
 from simcc_etl.core.settings import Settings
 from simcc_etl.core.text import normalize_text
 from simcc_etl.core.types import Stats
-from simcc_etl.scrapers.base import resolve_raw_file
+from simcc_etl.scrapers.base import resolve_raw_file_with_metadata
 
 logger = get_logger('simcc_etl.jobs.reference.capes_research_lines')
 
@@ -29,7 +29,7 @@ def run(
     """Importa linhas de pesquisa dos programas a partir do CSV de seed."""
     logger.info('Starting capes_research_lines job')
     settings = settings or Settings()
-    csv_path = resolve_raw_file(
+    csv_path, collected_at = resolve_raw_file_with_metadata(
         settings, 'capes_research_lines', 'program_research_lines.csv'
     )
     if not csv_path.exists():
@@ -99,4 +99,9 @@ def run(
     logger.info(
         f'Finished capes_research_lines: {succeeded}/{total_rows} upserted'
     )
-    return Stats(found=total_rows, succeeded=succeeded, failed=failed)
+    return Stats(
+        found=total_rows,
+        succeeded=succeeded,
+        failed=failed,
+        reference_at=collected_at,
+    )
